@@ -598,7 +598,10 @@ A backend is `active`, `disabled` or `deleting`.
   GC continues a bounded number of pages per run until it is done. Works while disabled; it only
   reports (`AdminStorage.scrub`), it changes nothing. Uploads that are in progress are neither
   missing nor orphaned, and files that became active after a page was listed are skipped. An
-  object GC deletes between the listing and the check can show up as orphaned; scrub again.
+  object GC deletes between the listing and the check can show up as orphaned; scrub again. A
+  listing that is not a complete ListObjectsV2 result (an HTML page from a proxy, a cut-off body,
+  a truncated page without keys, keys outside the prefix) fails the scrub instead of being read
+  as an empty bucket.
 - **Delete**: an unused backend is removed at once (204). One with data needs `projects=delete`:
   the backend turns `deleting`, all its projects disappear at once (as if deleted by their owners:
   the request deletes up to 90, GC the rest; their usage is released then, and their names are
