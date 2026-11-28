@@ -910,11 +910,19 @@ step(`admin stats (today: ${today.requests} requests, ${today.uploads} uploads, 
   assert.ok(!(await api("GET", "/api/admin/storages")).storages.some((s) => s.id === st4.id));
   assert.equal((await raw.fetch(objUrl(`smoke4/${kp.id}/${fk.id}`), { method: "HEAD" })).status, 200, "object kept");
   await raw.fetch(objUrl(`smoke4/${kp.id}/${fk.id}`), { method: "DELETE" });
-  // An unused backend goes at once.
+  // An unused backend can change its prefix, which clears the scrub of the old one; it goes at once.
   const st5 = await api("POST", "/api/admin/storages", { ...storageCfg, name: "fifth", prefix: "smoke5", location: "" }, { expect: 201 });
   assert.equal(st5.in_use, false);
+  assert.ok((await raw.fetch(objUrl("smoke5/stray"), { method: "PUT", body: "x" })).ok);
+  assert.deepEqual(
+    (({ status, orphaned }) => [status, orphaned])((await api("POST", `/api/admin/storages/${st5.id}/scrub`)).scrub),
+    ["done", 1],
+  );
+  const re5 = await api("PATCH", `/api/admin/storages/${st5.id}`, { prefix: "smoke5b" });
+  assert.deepEqual([re5.prefix, re5.scrub], ["smoke5b/", null]);
+  await raw.fetch(objUrl("smoke5/stray"), { method: "DELETE" });
   await api("DELETE", `/api/admin/storages/${st5.id}`, undefined, { expect: 204 });
-  step("delete: refused in use; with projects=delete (objects deleted or kept, names freed at once), purged by GC; unused at once");
+  step("delete: refused in use; with projects=delete (objects deleted or kept, names freed at once), purged by GC; unused at once (prefix change clears its scrub)");
 }
 
 console.log("\nall smoke checks passed");

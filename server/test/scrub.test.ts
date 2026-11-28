@@ -111,6 +111,16 @@ describe("scrub", () => {
     expect((await state()).finished_at).not.toBeNull();
   });
 
+  it("stays canceled when a run that read it before the cancel saves a page", async () => {
+    const { db, env, storage, state } = await setup(FILES);
+    await startScrub(db, "s");
+    const stale = await storage();
+    expect(await cancelScrub(db, "s")).toBe(true);
+    expect(await scrubStep(env, stale, 3, { s3: fakeS3(OBJECTS) })).toBe(1); // lists once, then loses the compare-and-set
+    expect([(await state()).status, (await state()).objects]).toEqual(["canceled", 0]);
+    expect(await cancelScrub(db, "s")).toBe(false);
+  });
+
   it("does not count a page twice when two runs overlap", async () => {
     const { db, env, storage, state } = await setup(FILES);
     await startScrub(db, "s");

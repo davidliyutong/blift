@@ -240,7 +240,8 @@ Web-side (authenticated):
 
 `location` is a free-text label set by the admin, such as `Singapore` or `US West` (`""` when not
 set), shown when users pick the backend of a new project (`storage_id` in `POST /api/projects`).
-Only enabled backends are listed; creating a project on a disabled one fails with `storage_disabled`.
+Only enabled backends are listed; creating a project on a disabled one fails with `storage_disabled`
+(also when the backend is disabled, deleted or removed while the project is being created).
 
 ## Projects
 
@@ -591,7 +592,11 @@ A backend is `active`, `disabled` or `deleting`.
   deleted) can only be moved (`endpoint`, `region`, `bucket`, `path_style`) while it is disabled,
   and its `prefix` cannot change (every file's object key includes it); both are 409
   `storage_in_use`. A migration is therefore: disable, copy the objects with their keys to the new
-  place, edit, scrub, enable. Moving a backend clears its last scrub.
+  place, edit, scrub, enable. Moving a backend or changing its prefix clears its last scrub (a
+  running one stops). The checks hold at the moment of writing: an edit that raced with a change
+  that invalidates it (the backend was deleted, disabled or enabled, or started holding data when
+  only an unused backend may make the change) changes nothing and answers 409 (`conflict`, or
+  `storage_in_use`); reload and try again.
 - **Scrub** checks that the backend holds what the database says, without reading file contents:
   it lists the objects under the prefix (ListObjectsV2, 1000 keys per request) and compares keys
   and sizes with the files' rows in key order. The request that starts it does the first few pages;
@@ -601,12 +606,17 @@ A backend is `active`, `disabled` or `deleting`.
   object GC deletes between the listing and the check can show up as orphaned; scrub again. A
   listing that is not a complete ListObjectsV2 result (an HTML page from a proxy, a cut-off body,
   a truncated page without keys, keys outside the prefix) fails the scrub instead of being read
-  as an empty bucket.
-- **Delete**: an unused backend is removed at once (204). One with data needs `projects=delete`:
+  as an empty bucket. Canceling (`DELETE …/scrub`) takes effect at once, even while GC is saving
+  a page; the answer shows the state it left (`canceled`, or `done` / `failed` when the scrub
+  ended first).
+- **Delete**: an unused backend is removed at once (204; a project created meanwhile makes it one
+  with data). One with data needs `projects=delete`:
   the backend turns `deleting`, all its projects disappear at once (as if deleted by their owners:
   the request deletes up to 90, GC the rest; their usage is released then, and their names are
   free at once), and the row goes once nothing refers to it. A running scrub is canceled.
   `objects=delete` (default) has GC delete the objects from the bucket; `objects=keep` drops the
   rows without calling the backend, for one that is gone or whose bucket is kept. Repeating the
-  request on a `deleting` backend changes `objects`. A `deleting` backend cannot be edited or
-  scrubbed.
+  request on a `deleting` backend changes `objects`. GC reads the backend's state and
+  configuration again right before each request that deletes objects, so after `objects=keep`, a
+  disable or a move it sends no further deletes (a request already sent completes). A `deleting`
+  backend cannot be edited or scrubbed.

@@ -32,6 +32,10 @@ export type StorageRow = {
   updated_at: number;
 };
 
+/** The columns an S3 client is built from. */
+const CONFIG = ["endpoint", "region", "bucket", "access_key_id", "secret_access_key", "path_style"] as const;
+const configOf = (row: Pick<StorageRow, (typeof CONFIG)[number]>) => CONFIG.map((k) => row[k]).join("\n");
+
 // Per-isolate cache of decrypted clients, keyed by everything the client is built from (two edits
 // within one millisecond share an updated_at).
 const cache = new Map<string, { config: string; s3: S3; row: StorageRow }>();
@@ -44,7 +48,7 @@ export async function storageFor(env: Bindings, id: string, opts: { any?: boolea
   const row = await one<StorageRow>(env.DB, "SELECT * FROM storages WHERE id = ?", id);
   if (!row) throw notConfigured(`storage backend ${id} not found`);
   if (row.status !== "active" && !opts.any) throw storageDisabled();
-  const config = [row.endpoint, row.region, row.bucket, row.access_key_id, row.secret_access_key, row.path_style].join("\n");
+  const config = configOf(row);
   const hit = cache.get(id);
   if (hit && hit.config === config) return { s3: hit.s3, row };
   const s3 = new S3({
@@ -57,6 +61,17 @@ export async function storageFor(env: Bindings, id: string, opts: { any?: boolea
   });
   cache.set(id, { config, s3, row });
   return { s3, row };
+}
+
+/**
+ * Whether GC may still delete objects with a client built from `row`: the backend is not disabled,
+ * not being deleted with objects=keep, and configured as it was. GC reads it right before every
+ * request that deletes something: an admin can disable a backend to move it, or switch a deletion
+ * to objects=keep, while a run is under way.
+ */
+export async function mayDeleteObjects(db: DB, row: StorageRow): Promise<boolean> {
+  const cur = await one<StorageRow>(db, `SELECT status, keep_objects, ${CONFIG.join(", ")} FROM storages WHERE id = ?`, row.id);
+  return !!cur && cur.status !== "disabled" && !(cur.status === "deleting" && cur.keep_objects) && configOf(cur) === configOf(row);
 }
 
 export const objectKey = (storage: Pick<StorageRow, "prefix">, projectId: string, blobId: string) =>
@@ -72,15 +87,11 @@ export async function storageInUse(db: DB, id: string): Promise<boolean> {
 
 /**
  * Deletes up to `limit` active projects of a deleting backend, as their owners would: flagged,
- * usage released, the rest left to GC. Returns how many it deleted.
+ * usage released, the rest left to GC. Returns how many it read (a concurrent run may have
+ * flagged some of them first; their usage is released once all the same).
  */
 export async function releaseStorageProjects(db: DB, storageId: string, limit: number): Promise<number> {
-  const ps = await all<{ id: string; owner_id: string; used_bytes: number }>(
-    db,
-    "SELECT id, owner_id, used_bytes FROM projects WHERE storage_id = ? AND status = 'active' LIMIT ?",
-    storageId,
-    limit,
-  );
+  const ps = await all<{ id: string }>(db, "SELECT id FROM projects WHERE storage_id = ? AND status = 'active' LIMIT ?", storageId, limit);
   if (ps.length) await db.batch(ps.flatMap((p) => deleteProjectStmts(db, p)));
   return ps.length;
 }

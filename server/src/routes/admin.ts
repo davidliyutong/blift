@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { requireAdmin } from "../auth";
-import { all, now, one, run, stmt } from "../db";
+import { all, now, one, run, stmt, type DB } from "../db";
 import type { AppEnv, Ctx, UserRow } from "../env";
 import { decrypt, encrypt } from "../lib/crypto";
 import { badRequest, conflict, notFound, storageInUse as inUseError } from "../lib/errors";
@@ -152,11 +152,7 @@ r.delete("/users/:id", async (c) => {
   const u = await one<UserRow>(db, "SELECT * FROM users WHERE id = ?", id);
   if (!u) throw notFound("user");
   if (u.role === "admin" && (await otherActiveAdmins(c, id)) === 0) throw conflict("conflict", "cannot remove the last active admin");
-  const owned = await all<{ id: string; owner_id: string; used_bytes: number }>(
-    db,
-    "SELECT id, owner_id, used_bytes FROM projects WHERE owner_id = ? AND status = 'active'",
-    id,
-  );
+  const owned = await all<{ id: string }>(db, "SELECT id FROM projects WHERE owner_id = ? AND status = 'active'", id);
   await db.batch([
     ...owned.flatMap((p) => deleteProjectStmts(db, p)),
     stmt(db, "DELETE FROM shares WHERE creator_id = ?", id),
@@ -260,38 +256,31 @@ r.get("/storages", async (c) => {
   return c.json({ storages: rows.map(toAdminStorage) });
 });
 
-async function saveStorage(c: Ctx, id: string, s: StorageInput, secretEnc: string, isNew: boolean, extra = { status: "active", clearScrub: false }) {
-  const db = c.env.DB;
-  const t = now();
-  const first = isNew && !(await one(db, "SELECT 1 AS x FROM storages LIMIT 1"));
-  const isDefault = s.is_default || first;
-  const stmts = isDefault ? [stmt(db, "UPDATE storages SET is_default = 0")] : [];
-  stmts.push(
-    isNew
-      ? stmt(
-          db,
-          `INSERT INTO storages (id, name, provider, endpoint, region, bucket, access_key_id, secret_access_key, path_style, prefix, location, is_default, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          id, s.name, s.provider, s.endpoint, s.region, s.bucket, s.access_key_id, secretEnc, s.path_style, s.prefix, s.location, isDefault, t, t,
-        )
-      : stmt(
-          db,
-          `UPDATE storages SET name = ?, provider = ?, endpoint = ?, region = ?, bucket = ?, access_key_id = ?, secret_access_key = ?,
-             path_style = ?, prefix = ?, location = ?, is_default = ?, status = ?, scrub = CASE WHEN ? THEN NULL ELSE scrub END,
-             updated_at = ? WHERE id = ?`,
-          s.name, s.provider, s.endpoint, s.region, s.bucket, s.access_key_id, secretEnc, s.path_style, s.prefix, s.location, isDefault,
-          extra.status, extra.clearScrub, t, id,
-        ),
-  );
-  await db.batch(stmts);
-  const row = await one<AdminStorageRow>(db, `${STORAGE_SELECT} WHERE st.id = ?`, id);
-  return toAdminStorage(row!);
-}
+/** Nothing refers to the backend (see storageInUse); for writes that are only allowed then. */
+const UNUSED = "NOT EXISTS (SELECT 1 FROM projects WHERE storage_id = ?1) AND NOT EXISTS (SELECT 1 FROM blobs WHERE storage_id = ?1)";
+
+/** Run after writing backend `id`: if it is the default, no other one is. */
+const onlyDefault = (db: DB, id: string) =>
+  stmt(db, "UPDATE storages SET is_default = 0 WHERE id != ?1 AND is_default = 1 AND (SELECT is_default FROM storages WHERE id = ?1) = 1", id);
 
 r.post("/storages", async (c) => {
+  const db = c.env.DB;
   const s = storageInput(await body(c));
   if (!s.secret_access_key) throw badRequest("secret_access_key is required");
-  return c.json(await saveStorage(c, newId(), s, await encrypt(c.env.APP_SECRET, s.secret_access_key), true), 201);
+  const id = newId();
+  const t = now();
+  const isDefault = s.is_default || !(await one(db, "SELECT 1 AS x FROM storages LIMIT 1"));
+  await db.batch([
+    stmt(
+      db,
+      `INSERT INTO storages (id, name, provider, endpoint, region, bucket, access_key_id, secret_access_key, path_style, prefix, location, is_default, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, s.name, s.provider, s.endpoint, s.region, s.bucket, s.access_key_id, await encrypt(c.env.APP_SECRET, s.secret_access_key),
+      s.path_style, s.prefix, s.location, isDefault, t, t,
+    ),
+    onlyDefault(db, id),
+  ]);
+  return c.json(await adminStorage(c, id), 201);
 });
 
 const loadStorage = async (c: Ctx, id: string) => {
@@ -308,7 +297,12 @@ const adminStorage = async (c: Ctx, id: string) =>
 // Credentials, name, location and the default flag change freely. A backend that holds data can
 // only move (endpoint, region, bucket, addressing) while disabled, and never change its prefix:
 // every object key stored in blobs includes it. See "Storage backends" in docs/API.md.
+//
+// The checks are made on the row as read; the write repeats them (same status, still unused
+// where that is what allowed the change), so a concurrent DELETE, disable or new project cannot
+// slip in between. A write that lost answers 409 and changes nothing.
 r.patch("/storages/:id", async (c) => {
+  const db = c.env.DB;
   const base = await loadStorage(c, c.req.param("id"));
   notDeleting(base);
   const b = await body(c);
@@ -316,36 +310,55 @@ r.patch("/storages/:id", async (c) => {
   const status = b.status === undefined ? base.status : oneOf(b.status, "status", ["active", "disabled"] as const);
   const moved = s.endpoint !== base.endpoint || s.region !== base.region || s.bucket !== base.bucket || s.path_style !== !!base.path_style;
   const prefixChanged = s.prefix !== base.prefix;
-  if ((moved || prefixChanged) && (await storageInUse(c.env.DB, base.id))) {
+  // Changes that only a backend without data may make.
+  const unusedOnly = prefixChanged || (moved && base.status !== "disabled" && status !== "disabled");
+  if (unusedOnly && (await storageInUse(db, base.id))) {
     if (prefixChanged) throw inUseError("the prefix of a backend that holds files cannot change: every object key includes it");
-    if (base.status !== "disabled" && status !== "disabled")
-      throw inUseError("disable the backend before moving it (endpoint, region, bucket or path style)");
+    throw inUseError("disable the backend before moving it (endpoint, region, bucket or path style)");
   }
   const secret = s.secret_access_key ? await encrypt(c.env.APP_SECRET, s.secret_access_key) : base.secret_access_key;
-  return c.json(await saveStorage(c, base.id, s, secret, false, { status, clearScrub: moved }));
+  // The last scrub describes the old place or prefix; a running one stops (its next save fails).
+  const clearScrub = moved || prefixChanged;
+  const [res] = await db.batch([
+    stmt(
+      db,
+      `UPDATE storages SET name = ?2, provider = ?3, endpoint = ?4, region = ?5, bucket = ?6, access_key_id = ?7, secret_access_key = ?8,
+         path_style = ?9, prefix = ?10, location = ?11, is_default = ?12, status = ?13, scrub = CASE WHEN ?14 THEN NULL ELSE scrub END,
+         updated_at = ?15
+       WHERE id = ?1 AND status = ?16${unusedOnly ? ` AND ${UNUSED}` : ""}`,
+      base.id, s.name, s.provider, s.endpoint, s.region, s.bucket, s.access_key_id, secret, s.path_style, s.prefix, s.location,
+      s.is_default, status, clearScrub, now(), base.status,
+    ),
+    onlyDefault(db, base.id),
+  ]);
+  if (!res.meta.changes) {
+    notDeleting(await loadStorage(c, base.id));
+    if (unusedOnly && (await storageInUse(db, base.id))) throw inUseError("the backend started holding data meanwhile");
+    throw conflict("conflict", "the backend was changed meanwhile; reload it and try again");
+  }
+  return c.json(await adminStorage(c, base.id));
 });
 
-// Unused: removed at once. In use: with projects=delete the backend turns 'deleting', its
-// projects are gone at once (the first ones deleted here, the rest and their files by GC) and
-// GC removes the row once nothing refers to it.
+// Unused: removed at once (checked by the DELETE itself, so a project created meanwhile keeps it).
+// In use: with projects=delete the backend turns 'deleting', its projects are gone at once (the
+// first ones deleted here, the rest and their files by GC) and GC removes the row once nothing
+// refers to it. GC reads keep_objects before each request to the backend (mayDeleteObjects).
 r.delete("/storages/:id", async (c) => {
   const db = c.env.DB;
   const st = await loadStorage(c, c.req.param("id"));
   const objects = oneOf(c.req.query("objects") ?? "delete", "objects", ["delete", "keep"] as const);
-  if (!(await storageInUse(db, st.id))) {
-    await run(db, "DELETE FROM storages WHERE id = ?", st.id);
-    return c.body(null, 204);
-  }
+  if (await run(db, `DELETE FROM storages WHERE id = ?1 AND ${UNUSED}`, st.id)) return c.body(null, 204);
   if (st.status !== "deleting" && c.req.query("projects") !== "delete")
     throw inUseError("the backend holds projects or files; pass projects=delete to delete them with it");
   await cancelScrub(db, st.id); // GC does not scrub a deleting backend
-  await run(
+  const flagged = await run(
     db,
     "UPDATE storages SET status = 'deleting', keep_objects = ?, is_default = 0, updated_at = ? WHERE id = ?",
     objects === "keep",
     now(),
     st.id,
   );
+  if (!flagged) return c.body(null, 204); // GC removed it meanwhile
   await releaseStorageProjects(db, st.id, 90);
   return c.json(await adminStorage(c, st.id), 202);
 });
@@ -354,7 +367,7 @@ r.delete("/storages/:id", async (c) => {
 r.post("/storages/:id/scrub", async (c) => {
   const st = await loadStorage(c, c.req.param("id"));
   notDeleting(st);
-  await startScrub(c.env.DB, st.id);
+  if (!(await startScrub(c.env.DB, st.id))) throw conflict("conflict", "this storage backend is being deleted");
   const fresh = await loadStorage(c, st.id);
   await scrubStep(c.env, fresh, 3);
   return c.json(await adminStorage(c, st.id));

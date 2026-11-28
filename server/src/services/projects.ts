@@ -90,10 +90,15 @@ export async function loadProject(c: Ctx, id: string, need: MemberRole, opts: { 
  * Statements that soft-delete a project, constant work however many files it has: the project
  * is flagged (which hides it, its files and its shares at once) and its usage is released. GC
  * then releases files, shares and members in small batches and finally removes the row.
+ *
+ * Run them in one batch: the owner is debited the project's usage as it is in that transaction,
+ * and only while the project is still active, so two requests (or a request and GC) deleting the
+ * same project release its usage once.
  */
-export function deleteProjectStmts(db: DB, p: Pick<ProjectRow, "id" | "owner_id" | "used_bytes">): Stmt[] {
+export function deleteProjectStmts(db: DB, p: Pick<ProjectRow, "id">): Stmt[] {
+  const live = "FROM projects WHERE id = ? AND status = 'active'";
   return [
-    stmt(db, "UPDATE users SET used_bytes = MAX(0, used_bytes - ?) WHERE id = ?", p.used_bytes, p.owner_id),
+    stmt(db, `UPDATE users SET used_bytes = MAX(0, used_bytes - (SELECT used_bytes ${live})) WHERE id = (SELECT owner_id ${live})`, p.id, p.id),
     stmt(db, "UPDATE projects SET status = 'deleting', updated_at = ? WHERE id = ? AND status = 'active'", now(), p.id),
   ];
 }
