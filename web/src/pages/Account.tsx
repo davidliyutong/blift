@@ -15,6 +15,7 @@ import { Detail, ErrorState, Loading, Page, Section } from "@/components/Page";
 import { ConfirmDialog, FormDialog } from "@/components/Dialogs";
 import { LANGS } from "@/components/Preferences";
 import { QuotaMeter } from "@/pages/Projects";
+import { FULL_ACCESS, ScopeEditor, scopeInput, ScopeSummary, scopeValid, type ScopeDraft } from "@/components/ScopeEditor";
 
 export function AccountPage() {
   const { t, lang, setLang } = useI18n();
@@ -271,6 +272,7 @@ function SessionsSection() {
                         </span>
                       )}
                       {s.current && <Badge variant="green">{t("account.sessionCurrent")}</Badge>}
+                      {s.kind === "cli" && <ScopeSummary scope={s.scope} />}
                     </div>
                   </Table.Cell>
                   <Table.Cell className="hidden text-kumo-subtle sm:table-cell">{formatDate(s.created_at, lang)}</Table.Cell>
@@ -411,7 +413,10 @@ function ApiKeysSection() {
                               <Badge variant="neutral">{t(state === "expired" ? "apikeys.expired" : "apikeys.usedUp")}</Badge>
                             )}
                           </div>
-                          <span className="font-mono text-xs text-kumo-subtle">{k.prefix}…</span>
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="font-mono text-xs text-kumo-subtle">{k.prefix}…</span>
+                            <ScopeSummary scope={k.scope} />
+                          </div>
                         </div>
                       </Table.Cell>
                       <Table.Cell className="text-kumo-subtle tabular-nums">
@@ -657,6 +662,7 @@ function CreateApiKeyDialog({
   const [maxUses, setMaxUses] = useState("1");
   const [expiry, setExpiry] = useState<KeyExpiry>("7d");
   const [sessionTtl, setSessionTtl] = useState<SessionTtl>("d90");
+  const [scope, setScope] = useState<ScopeDraft>(FULL_ACCESS);
   const [key, setKey] = useState<string | null>(null);
   const ttlLabel = useSessionTtlLabel();
 
@@ -666,6 +672,7 @@ function CreateApiKeyDialog({
       setMaxUses("1");
       setExpiry("7d");
       setSessionTtl("d90");
+      setScope(FULL_ACCESS);
       setKey(null);
     }
   }, [open]);
@@ -702,13 +709,14 @@ function CreateApiKeyDialog({
       onOpenChange={onOpenChange}
       title={t("apikeys.create")}
       submitLabel={t("common.create")}
-      submitDisabled={!name.trim()}
+      submitDisabled={!name.trim() || !scopeValid(scope)}
       onSubmit={async () => {
         const created = await api.auth.createApiKey({
           name: name.trim(),
           max_uses: maxUses ? Number(maxUses) : null,
           expires_in: KEY_EXPIRY[expiry] || null,
           session_ttl: SESSION_TTL[sessionTtl] * 86400 || null,
+          scope: scopeInput(scope),
         });
         setKey(created.key);
         onCreated();
@@ -757,6 +765,8 @@ function CreateApiKeyDialog({
         onValueChange={(v) => setSessionTtl(v as SessionTtl)}
         items={Object.fromEntries(Object.entries(SESSION_TTL).map(([k, d]) => [k, ttlLabel(d ? d * 86400 : null)]))}
       />
+      <ScopeEditor value={scope} onChange={setScope} />
+      <p className="m-0 text-xs text-kumo-subtle">{t("apikeys.scopeHint")}</p>
     </FormDialog>
   );
 }

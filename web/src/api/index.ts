@@ -22,6 +22,8 @@ import type {
   StorageInput,
   StorageObjectsMode,
   StorageSummary,
+  TokenScope,
+  TokenScopeInput,
   UploadInit,
   User,
   UserWithEmail,
@@ -38,7 +40,7 @@ export const api = {
     http.post<{ user: User }>("/api/setup", body),
 
   auth: {
-    me: () => http.get<{ user: User; mfa_pending: boolean }>("/api/auth/me", { quiet401: true }),
+    me: () => http.get<{ user: User; mfa_pending: boolean; scope: TokenScope | null }>("/api/auth/me", { quiet401: true }),
     login: (username: string, password: string) =>
       http.post<{ user: User; mfa_required: boolean }>("/api/auth/login", { username, password }, { quiet401: true }),
     mfa: (code: string) => http.post<{ user: User }>("/api/auth/mfa", { code }, { quiet401: true }),
@@ -52,7 +54,13 @@ export const api = {
     sessions: () => http.get<{ sessions: Session[] }>("/api/auth/sessions"),
     revokeSession: (id: string) => http.del(`/api/auth/sessions/${enc(id)}`),
     apiKeys: () => http.get<{ api_keys: ApiKey[] }>("/api/auth/api-keys"),
-    createApiKey: (body: { name: string; max_uses?: number | null; expires_in?: number | null; session_ttl?: number | null }) =>
+    createApiKey: (body: {
+      name: string;
+      max_uses?: number | null;
+      expires_in?: number | null;
+      session_ttl?: number | null;
+      scope?: TokenScopeInput | null;
+    }) =>
       http.post<ApiKey & { key: string }>("/api/auth/api-keys", body),
     davPasswords: () => http.get<{ dav_passwords: DavPassword[] }>("/api/auth/dav-passwords"),
     /** Without `password` the server generates one and returns it, this once. */
@@ -65,7 +73,7 @@ export const api = {
 
   cli: {
     get: (code: string) => http.get<CliLoginRequest>(`/api/cli/login/${enc(code)}`),
-    approve: (code: string) => http.post<void>(`/api/cli/login/${enc(code)}/approve`),
+    approve: (code: string, scope: TokenScopeInput | null) => http.post<void>(`/api/cli/login/${enc(code)}/approve`, { scope }),
     deny: (code: string) => http.post<void>(`/api/cli/login/${enc(code)}/deny`),
   },
 

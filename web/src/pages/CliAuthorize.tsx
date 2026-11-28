@@ -9,6 +9,7 @@ import { useUser } from "@/lib/session";
 import { displayName, formatRelative } from "@/lib/format";
 import { Card, CardHeader, CenteredLayout } from "@/components/CenteredLayout";
 import { Detail, Loading } from "@/components/Page";
+import { FULL_ACCESS, ScopeEditor, scopeInput, scopeValid, type ScopeDraft } from "@/components/ScopeEditor";
 
 export function CliAuthorizePage() {
   const { t, lang, errMsg } = useI18n();
@@ -19,13 +20,14 @@ export function CliAuthorizePage() {
   const [result, setResult] = useState<"approved" | "denied" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [scope, setScope] = useState<ScopeDraft>(FULL_ACCESS);
   const req = useAsync(() => (code ? api.cli.get(code) : Promise.resolve(null)), [code]);
 
   const act = async (approve: boolean) => {
     setBusy(true);
     setError(null);
     try {
-      await (approve ? api.cli.approve(code) : api.cli.deny(code));
+      await (approve ? api.cli.approve(code, scopeInput(scope)) : api.cli.deny(code));
       setResult(approve ? "approved" : "denied");
     } catch (e) {
       setError(e);
@@ -87,11 +89,19 @@ export function CliAuthorizePage() {
           <Detail label={t("cli.requested")}>{formatRelative(req.data.created_at, lang)}</Detail>
           <Detail label={t("nav.account")}>{displayName(user)}</Detail>
         </div>
+        <ScopeEditor value={scope} onChange={setScope} />
+        {scope.limited && <p className="m-0 text-xs text-kumo-subtle">{t("cli.scopeFixed")}</p>}
         <div className="flex gap-2">
           <Button variant="secondary" className="flex-1 justify-center" disabled={busy} onClick={() => act(false)}>
             {t("cli.deny")}
           </Button>
-          <Button variant="primary" className="flex-1 justify-center" loading={busy} onClick={() => act(true)}>
+          <Button
+            variant="primary"
+            className="flex-1 justify-center"
+            loading={busy}
+            disabled={!scopeValid(scope)}
+            onClick={() => act(true)}
+          >
             {t("cli.approve")}
           </Button>
         </div>
