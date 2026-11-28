@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import type { DB } from "./db";
+import type { Scope } from "./services/scope";
 
 export type Bindings = {
   DB: DB;
@@ -42,6 +43,8 @@ export type SessionInfo = {
   mfa_pending: number;
   expires_at: number;
   last_used_at: number;
+  /** What the token may do (services/scope.ts); null = full access. */
+  scope: Scope | null;
 };
 
 export type StatDelta = Partial<Record<"requests" | "upload_bytes" | "download_bytes" | "uploads" | "downloads", number>>;

@@ -11,6 +11,7 @@ import { newId, newShareToken } from "../lib/ids";
 import { signJwt, verifyJwt } from "../lib/jwt";
 import { contentDisposition } from "../lib/s3";
 import { BLOB_SELECT, listBlobs, loadProject, type BlobKind, type BlobRow } from "../services/projects";
+import { callerScope, insufficientScope, scopeRank } from "../services/scope";
 import { addStats } from "../services/stats";
 import { storageFor } from "../services/storage";
 import { chainOf, chainsOf, dirInfo, findPath, requireDir, splitPath, subtreeFiles } from "../services/tree";
@@ -113,13 +114,18 @@ export const shares = new Hono<AppEnv>();
 shares.get("/", async (c) => {
   const u = requireUser(c);
   const projectId = c.req.query("project_id");
+  // A limited token only sees the shares of projects in its scope.
+  const scope = callerScope(c);
+  const only = scope && scope.others === "none" ? Object.keys(scope.projects) : null;
   const rows = projectId
     ? await all<ShareRow>(c.env.DB, `${SHARE_SELECT} WHERE s.project_id = ? ORDER BY s.created_at DESC LIMIT 1000`, (await loadProject(c, projectId, "viewer")).id)
     : await all<ShareRow>(
         c.env.DB,
-        `${SHARE_SELECT} WHERE s.creator_id = ? OR p.owner_id = ? ORDER BY s.created_at DESC LIMIT 1000`,
+        `${SHARE_SELECT} WHERE (s.creator_id = ? OR p.owner_id = ?)${only ? " AND s.project_id IN (SELECT value FROM json_each(?))" : ""}
+         ORDER BY s.created_at DESC LIMIT 1000`,
         u.id,
         u.id,
+        ...(only ? [JSON.stringify(only)] : []),
       );
   return c.json({ shares: await toShares(c, rows) });
 });
@@ -179,6 +185,9 @@ shares.delete("/:id", async (c) => {
   const s = await one<ShareRow>(c.env.DB, `${SHARE_SELECT} WHERE s.id = ?`, c.req.param("id"));
   if (!s) throw notFound("share");
   if (s.creator_id !== u.id && s.owner_id !== u.id && u.role !== "admin") throw forbidden();
+  const rank = scopeRank(callerScope(c), s.project_id);
+  if (rank === 0) throw notFound("share");
+  if (rank < 2) throw insufficientScope("deleting a share needs write access to its project");
   await run(c.env.DB, "DELETE FROM shares WHERE id = ?", s.id);
   return c.body(null, 204);
 });

@@ -545,6 +545,39 @@ assert.equal(lifetimes["forever-host"], null);
 assert.ok(Math.abs(lifetimes["day-host"] - (Date.now() + 86_400_000)) < 120_000, `day session expires_at ${lifetimes["day-host"]}`);
 step("API keys: single use, unlimited, sessions linked to the key, delete signs them out, sign-in lifetime");
 
+// Token scopes: a device login approved for some projects only, an API key whose sessions inherit its scope.
+{
+  const d = await api("POST", "/api/cli/login", { client_name: "scoped" }, { auth: null });
+  const grant = { projects: [{ project_id: project.id, access: "read" }, { project_id: elsewhere.id, access: "write" }] };
+  assert.equal(await errCode(api("POST", `/api/cli/login/${d.user_code}/approve`, { scope: { projects: [] } }, { expect: 400 })), "bad_request");
+  await api("POST", `/api/cli/login/${d.user_code}/approve`, { scope: grant }, { expect: 204 });
+  const s = await api("POST", "/api/cli/login/poll", { device_code: d.device_code }, { auth: null });
+  assert.deepEqual([s.scope.others, s.scope.projects.map((g) => [g.project_name, g.access])], ["none", [["demo", "read"], ["elsewhere", "write"]]]);
+  const as = (method, path, body, expect) => api(method, path, body, { auth: s.token, expect });
+  assert.deepEqual((await as("GET", "/api/auth/me")).scope, s.scope);
+  assert.deepEqual((await as("GET", "/api/projects")).projects.map((p) => [p.name, p.role]).sort(), [["demo", "viewer"], ["elsewhere", "editor"]]);
+  assert.ok((await as("GET", `/api/projects/${project.id}/blobs`)).blobs.length > 0);
+  assert.equal(await errCode(as("POST", `/api/projects/${project.id}/dirs`, { path: "nope" }, 403)), "insufficient_scope");
+  const dir = await as("POST", `/api/projects/${elsewhere.id}/dirs`, { path: "scoped" }, 201);
+  await as("DELETE", `/api/blobs/${dir.id}`, undefined, 204);
+  for (const [method, path] of [["GET", "/api/auth/api-keys"], ["GET", "/api/auth/sessions"], ["POST", "/api/projects"], ["GET", "/api/admin/stats"]])
+    assert.equal(await errCode(as(method, path, method === "POST" ? { name: "x" } : undefined, 403)), "insufficient_scope", `${method} ${path}`);
+  const listed = (await api("GET", "/api/auth/sessions")).sessions.find((x) => x.name === "scoped");
+  assert.deepEqual(listed.scope, s.scope);
+  await as("POST", "/api/auth/logout", undefined, 204);
+
+  const kr = await api("POST", "/api/auth/api-keys", { name: "reader", max_uses: 1, scope: { others: "read" } }, { expect: 201 });
+  assert.deepEqual(kr.scope, { others: "read", projects: [] });
+  const r = await api("POST", "/api/cli/login/api-key", { api_key: kr.key, client_name: "reader-host" }, { auth: null });
+  assert.deepEqual(r.scope, kr.scope);
+  const mine = (await api("GET", "/api/projects")).projects.length;
+  const seen = (await api("GET", "/api/projects", undefined, { auth: r.token })).projects;
+  assert.deepEqual([seen.length, [...new Set(seen.map((p) => p.role))]], [mine, ["viewer"]]);
+  assert.equal(await errCode(api("PATCH", `/api/projects/${project.id}`, { description: "x" }, { auth: r.token, expect: 403 })), "insufficient_scope");
+  await api("DELETE", `/api/auth/api-keys/${kr.id}?revoke_sessions=1`, undefined, { expect: 204 });
+}
+step("token scopes: device login limited to projects and access, API key scope inherited by its sessions");
+
 // Upload links (inboxes): shares with mode "upload" take anonymous uploads into a project.
 const ib = await api("POST", "/api/projects", { name: "inbox", description: "drop files here" }, { expect: 201 });
 assert.ok(!("inbox_enabled" in ib) && !("inbox_url" in ib), "projects no longer have an inbox switch");

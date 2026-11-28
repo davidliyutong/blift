@@ -4,10 +4,15 @@ import type { Ctx } from "../env";
 import { b64decode, b64encode } from "../lib/crypto";
 import { badRequest, forbidden, notFound, storageDisabled } from "../lib/errors";
 import { likeArg, publicOrigin } from "../lib/http";
+import { callerScope, insufficientScope, levelName, scopeRank } from "./scope";
 import { userRef } from "./users";
 
 export type MemberRole = "owner" | "editor" | "viewer";
 const RANK: Record<MemberRole, number> = { viewer: 1, editor: 2, owner: 3 };
+const ROLE_OF_RANK: MemberRole[] = ["viewer", "viewer", "editor", "owner"];
+
+/** The role a token acts with: the user's role, capped by what its scope allows (`rank` ≥ 1). */
+export const cappedRole = (role: MemberRole, rank: number): MemberRole => (RANK[role] <= rank ? role : ROLE_OF_RANK[rank]);
 
 export type ProjectRow = {
   id: string;
@@ -71,17 +76,22 @@ export function toProject(c: Ctx, p: ProjectRow) {
 /**
  * Loads an active project the caller can access with at least `need`.
  * Admins implicitly act as owners of every project (moderation).
- * Non-members get 404 rather than 403 so project ids do not leak.
+ * Non-members get 404 rather than 403 so project ids do not leak; so do projects outside the
+ * token's scope. The returned role is the one the token acts with (capped by its scope).
  * A project on a disabled backend answers 503 storage_disabled, unless `disabled` allows it
  * (reading the project itself and deleting it).
  */
 export async function loadProject(c: Ctx, id: string, need: MemberRole, opts: { disabled?: boolean } = {}): Promise<ProjectRow> {
   const u = requireUser(c);
+  const rank = scopeRank(callerScope(c), id);
+  if (rank === 0) throw notFound("project");
   const p = await one<ProjectRow>(c.env.DB, `${PROJECT_SELECT} WHERE p.id = ? AND ${LIVE_PROJECT}`, u.id, id);
   if (!p) throw notFound("project");
   if (!p.role && u.role === "admin") p.role = "owner";
   if (!p.role) throw notFound("project");
   if (RANK[p.role] < RANK[need]) throw forbidden(`requires ${need} role`);
+  if (rank < RANK[need]) throw insufficientScope(`this token has ${levelName(rank)} access to the project`);
+  p.role = cappedRole(p.role, rank);
   if (p.storage_status === "disabled" && !opts.disabled) throw storageDisabled();
   return p;
 }

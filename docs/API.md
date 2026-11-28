@@ -27,6 +27,7 @@ and the CLI (`cli/`). Change it together with the code.
 | `invalid_credentials` | 401 | wrong username/password |
 | `invalid_code` | 400 | wrong TOTP code |
 | `forbidden` | 403 | logged in but not allowed |
+| `insufficient_scope` | 403 | the token is limited to some projects or access levels, and this needs more (see "Token scopes") |
 | `account_disabled` | 403 | user disabled by admin |
 | `quota_exceeded` | 403 | upload would exceed user quota |
 | `invalid_secret` | 403 | wrong bootstrap secret |
@@ -142,17 +143,17 @@ Errors: `setup_done`, `invalid_secret`, `not_configured` (server has no `BOOTSTR
 | POST | `/api/auth/login` | `{username, password}` | `{user, mfa_required}` + cookie |
 | POST | `/api/auth/mfa` | `{code}` | `{user}` (completes a pending-MFA session) |
 | POST | `/api/auth/logout` | – | 204 |
-| GET | `/api/auth/me` | – | `{user, mfa_pending}` |
+| GET | `/api/auth/me` | – | `{user, mfa_pending, scope}` (`scope`: the token's, see "Token scopes") |
 | GET | `/api/auth/oidc/start?redirect=/path` | – | 302 to the IdP |
 | GET | `/api/auth/oidc/callback` | – | 302 to `redirect` (or `/login?mfa=1&redirect=…`, or `/login?error=<code>`) |
 | POST | `/api/auth/totp/setup` | – | `{secret, otpauth_url}` (pending until enabled) |
 | POST | `/api/auth/totp/enable` | `{code}` | 204 |
 | POST | `/api/auth/totp/disable` | `{code}` | 204 |
 | POST | `/api/auth/password` | `{current_password?, new_password}` | 204 |
-| GET | `/api/auth/sessions` | – | `{sessions: [{id, kind: "web"\|"cli", name, created_at, last_used_at, expires_at, current, api_key_name}]}` (`expires_at` null = until revoked) |
+| GET | `/api/auth/sessions` | – | `{sessions: [{id, kind: "web"\|"cli", name, created_at, last_used_at, expires_at, current, api_key_name, scope}]}` (`expires_at` null = until revoked) |
 | DELETE | `/api/auth/sessions/:id` | – | 204 |
 | GET | `/api/auth/api-keys` | – | `{api_keys: ApiKey[]}` |
-| POST | `/api/auth/api-keys` | `{name, max_uses?, expires_in?, session_ttl?}` | `ApiKey & {key}` (201) |
+| POST | `/api/auth/api-keys` | `{name, max_uses?, expires_in?, session_ttl?, scope?}` | `ApiKey & {key}` (201) |
 | DELETE | `/api/auth/api-keys/:id?revoke_sessions=1` | – | 204 |
 | GET | `/api/auth/dav-passwords` | – | `{dav_passwords: DavPassword[]}` |
 | POST | `/api/auth/dav-passwords` | `{name, password?, project_id?, readonly?}` | `DavPassword & {username, password?}` (201) |
@@ -177,6 +178,7 @@ type ApiKey = {
   session_ttl: number | null;     // seconds each session it creates lasts; null = until revoked
   last_used_at: number | null; created_at: number;
   session_count: number;          // active CLI sessions created with this key
+  scope: TokenScope | null;       // given to every session the key creates; null = full access
 };
 ```
 Keys look like `bliftk_<32 base62 chars>`. Only their SHA-256 is stored: `key` is returned once, by
@@ -186,6 +188,40 @@ are signed out, with `revoke_sessions=1`, a password change or when the user is 
 omitted for 90 days. A key
 does not need a second factor (the user created it while signed in). `revoke_sessions=1` also
 signs out the CLI sessions created with the key. Expired keys are removed by GC after 7 days.
+
+### Token scopes
+
+A CLI session, from the device flow or an API key, can be limited to some projects. Its `scope`
+is `null` for full access (every web login, and the default) or:
+
+```ts
+type Access = "read" | "write" | "manage";
+type TokenScope = {
+  projects: { project_id: string; access: Access;
+              project_name: string | null;       // null: the project is gone
+              owner_username: string | null }[];
+  others: "none" | Access;                       // every other project, including ones created later
+};
+```
+
+- `read` acts as a viewer, `write` as an editor, `manage` as the owner, never above the user's own
+  role in the project. The `role` of a `Project` is the role the token acts with.
+- Projects the token cannot reach answer 404, like other users' projects, and are left out of
+  `GET /api/projects` and `GET /api/shares`. Something the user's role allows but the scope does
+  not answers 403 `insufficient_scope`.
+- A limited token works inside existing projects only. Creating projects, the admin API, account
+  settings (`/api/auth/*` other than `me` and `logout`: password, two-factor, sessions, API keys,
+  WebDAV passwords) and approving CLI logins answer 403 `insufficient_scope`. Deleting a share
+  needs `write` on its project; leaving a project needs `manage`.
+- The scope is set when the token is created and never changes: when a CLI login is approved
+  (`POST /api/cli/login/:user_code/approve`) or an API key is created (each session it creates
+  gets the key's scope). To change it, sign in again.
+- Input: `{ projects: [{project_id, access}], others? }`. `others` defaults to `"none"`; at most
+  100 projects, each one the user can open (404 `not_found` otherwise), none twice; a scope that
+  grants nothing is a 400. `null` or no `scope` means full access.
+
+WebDAV passwords have their own, simpler scope (one project or all, read-only or not; see
+"WebDAV").
 
 OIDC: users are auto-registered on first login (matched by `sub`). ID tokens signed with
 **HS256** (key = client secret) and **RS256/ES256** (JWKS) are accepted. If the admin sets
@@ -222,16 +258,18 @@ unreachable → `502 upstream_error`. Responses are `immutable`; Workers keep th
 3. CLI polls `POST /api/cli/login/poll` body `{ "device_code": "…" }` every `interval` seconds:
    - pending → `400 authorization_pending`
    - denied → `400 access_denied`; expired → `400 expired_token`
-   - approved → `200 { "token": "blift_…", "user": User }` (one time; the token is a 90-day CLI session)
+   - approved → `200 { "token": "blift_…", "user": User, "scope": TokenScope | null }` (one time; the
+     token is a 90-day CLI session with the scope chosen when approving, see "Token scopes")
 
 **With an API key** (no browser): `POST /api/cli/login/api-key` (no auth) body
-`{ "api_key": "bliftk_…", "client_name": "blift-cli on build-01" }` → `200 { "token", "user" }`, like
-an approved poll; the session lasts the key's `session_ttl`. Each call counts one use of the key. Errors: `invalid_api_key` (unknown, expired
+`{ "api_key": "bliftk_…", "client_name": "blift-cli on build-01" }` → `200 { "token", "user", "scope" }`,
+like an approved poll; the session lasts the key's `session_ttl` and has the key's `scope`. Each call counts one use of the key. Errors: `invalid_api_key` (unknown, expired
 or used up), `account_disabled`.
 
-Web-side (authenticated):
+Web-side (authenticated, full access only):
 - `GET /api/cli/login/:user_code` → `{ user_code, client_name, status, created_at, expires_at }`
-- `POST /api/cli/login/:user_code/approve` → 204
+- `POST /api/cli/login/:user_code/approve` body `{ "scope"?: TokenScope input | null }` → 204. Without
+  a scope the CLI gets full access; with one, only what it grants (see "Token scopes").
 - `POST /api/cli/login/:user_code/deny` → 204
 
 ## Storages (read-only list for users)

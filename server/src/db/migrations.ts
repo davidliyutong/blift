@@ -275,6 +275,16 @@ CREATE INDEX blobs_storage_key ON blobs(storage_id, object_key);
 CREATE INDEX projects_storage ON projects(storage_id, status);
 `,
   },
+  {
+    // Token scopes (services/scope.ts): JSON {others, projects: {<project id>: access}}; NULL =
+    // full access. A session gets it from its API key or its approved CLI login request.
+    name: "0010_token_scope",
+    sql: `
+ALTER TABLE sessions ADD COLUMN scope TEXT;
+ALTER TABLE api_keys ADD COLUMN scope TEXT;
+ALTER TABLE cli_logins ADD COLUMN scope TEXT;
+`,
+  },
 ];
 
 const split = (sql: string) =>

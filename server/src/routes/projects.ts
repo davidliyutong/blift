@@ -1,11 +1,12 @@
 import { Hono } from "hono";
-import { requireUser } from "../auth";
+import { requireFullAccess, requireUser } from "../auth";
 import { all, now, one, run, stmt, type DB, type Stmt } from "../db";
 import type { AppEnv } from "../env";
 import { badRequest, conflict, forbidden, notConfigured, notFound, storageDisabled } from "../lib/errors";
 import { body, oneOf, projectName, str } from "../lib/http";
 import { newId } from "../lib/ids";
-import { deleteProjectStmts, LIVE_PROJECT, loadProject, PROJECT_SELECT, toProject, type ProjectRow } from "../services/projects";
+import { cappedRole, deleteProjectStmts, LIVE_PROJECT, loadProject, PROJECT_SELECT, toProject, type ProjectRow } from "../services/projects";
+import { callerScope, insufficientScope, scopeRank } from "../services/scope";
 
 const r = new Hono<AppEnv>();
 
@@ -35,7 +36,10 @@ r.get("/", async (c) => {
     `${PROJECT_SELECT} WHERE m.role IS NOT NULL AND ${LIVE_PROJECT} ORDER BY p.updated_at DESC`,
     u.id,
   );
-  return c.json({ projects: rows.map((p) => toProject(c, p)) });
+  // A limited token sees the projects of its scope, with the role it acts with.
+  const scope = callerScope(c);
+  const visible = scope ? rows.filter((p) => scopeRank(scope, p.id) > 0).map((p) => ({ ...p, role: cappedRole(p.role, scopeRank(scope, p.id)) })) : rows;
+  return c.json({ projects: visible.map((p) => toProject(c, p)) });
 });
 
 /** The backend a new project goes to: the one asked for, or the default. Must be active. */
@@ -50,7 +54,7 @@ async function newProjectStorage(db: DB, storageId: unknown): Promise<string> {
 
 r.post("/", async (c) => {
   const db = c.env.DB;
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   const b = await body(c);
   const name = projectName(b.name);
   const description = typeof b.description === "string" ? b.description.trim().slice(0, 1000) : "";
@@ -182,6 +186,7 @@ r.delete("/:id/members/:userId", async (c) => {
   const userId = c.req.param("userId");
   // Members may leave on their own; everything else needs the owner.
   const p = await loadProject(c, c.req.param("id"), userId === u.id ? "viewer" : "owner");
+  if (userId === u.id && scopeRank(callerScope(c), p.id) < 3) throw insufficientScope("leaving a project needs manage access");
   if (userId === p.owner_id) throw forbidden("the owner cannot leave; delete the project instead");
   if (!(await run(c.env.DB, "DELETE FROM project_members WHERE project_id = ? AND user_id = ?", p.id, userId))) throw notFound("member");
   return c.body(null, 204);
