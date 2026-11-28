@@ -33,10 +33,12 @@ const xmlValue = (xml: string, tag: string) => {
 const xmlBlocks = (xml: string, tag: string) => xml.match(new RegExp(`<${tag}>[\\s\\S]*?</${tag}>`, "g")) ?? [];
 
 // ListObjectsV2, compiled once (a page has up to 1000 <Contents>).
+const LIST_RESULT = /<ListBucketResult[\s>]/;
 const CONTENTS = /<Contents>([\s\S]*?)<\/Contents>/g;
 const KEY = /<Key>([^<]*)<\/Key>/;
 const SIZE = /<Size>(\d+)<\/Size>/;
-const TRUNCATED = /<IsTruncated>true<\/IsTruncated>/;
+const TRUNCATED = /<IsTruncated>(true|false)<\/IsTruncated>/;
+const KEY_COUNT = /<KeyCount>(\d+)<\/KeyCount>/;
 
 const md5b64 = (body: string) => createHash("md5").update(body).digest("base64");
 
@@ -175,19 +177,31 @@ export class S3 {
 
   /**
    * One page of ListObjectsV2 (≤ 1000 keys, in UTF-8 byte order) under `prefix`, after
-   * `startAfter`. Only keys and sizes are parsed: scrubs read a lot of these.
+   * `startAfter`. Only keys and sizes are parsed: scrubs read a lot of these. A scrub takes an
+   * empty page for an empty bucket, so anything that is not a complete ListBucketResult (a proxy's
+   * HTML page with status 200, a cut-off body) is an error, not an empty page.
    */
   async list(prefix: string, startAfter: string, maxKeys = 1000): Promise<{ objects: { key: string; size: number }[]; truncated: boolean }> {
     const query: Record<string, string> = { "list-type": "2", "max-keys": String(maxKeys), prefix };
     if (startAfter) query["start-after"] = startAfter;
     const xml = await (await this.send("GET", "", { query })).text();
+    const invalid = (why: string) => storageError("InvalidResponse", `ListObjectsV2: ${why}`);
+    const truncated = TRUNCATED.exec(xml);
+    if (!LIST_RESULT.test(xml) || !xml.trimEnd().endsWith("</ListBucketResult>") || !truncated)
+      throw invalid("the response is not a ListBucketResult");
     const objects: { key: string; size: number }[] = [];
     for (const m of xml.matchAll(CONTENTS)) {
       const key = KEY.exec(m[1]);
       const size = SIZE.exec(m[1]);
-      if (key) objects.push({ key: xmlUnescape(key[1]), size: size ? Number(size[1]) : 0 });
+      if (!key || !size) throw invalid("an entry without Key or Size");
+      const k = xmlUnescape(key[1]);
+      if (!k.startsWith(prefix)) throw invalid(`key ${k} is outside the prefix`);
+      objects.push({ key: k, size: Number(size[1]) });
     }
-    return { objects, truncated: TRUNCATED.test(xml) };
+    const count = KEY_COUNT.exec(xml);
+    if (count && Number(count[1]) !== objects.length) throw invalid(`KeyCount is ${count[1]}, ${objects.length} keys read`);
+    if (truncated[1] === "true" && !objects.length) throw invalid("a truncated page without keys");
+    return { objects, truncated: truncated[1] === "true" };
   }
 
   async put(key: string, body: string): Promise<void> {

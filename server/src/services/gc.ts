@@ -7,13 +7,13 @@
 // - D1: every write statement touches at most WRITE_BATCH rows and runs on its own (no large
 //   transaction), and a run writes at most `rows` rows. A big backlog (a project with a million
 //   files) therefore drains over several runs instead of locking the database for one long write.
-import { all, chunks, now, placeholders, run } from "../db";
+import { all, chunks, now, one, placeholders, run } from "../db";
 import type { Bindings } from "../env";
 import { pool } from "../lib/http";
 import { day } from "./stats";
 import { getSettings } from "./settings";
 import { parseScrub, scrubStep } from "./scrub";
-import { releaseStorageProjects, storageFor, type StorageRow } from "./storage";
+import { mayDeleteObjects, releaseStorageProjects, storageFor, type StorageRow } from "./storage";
 import { drainDeletedDirs } from "./tree";
 
 /** Rows per write statement. */
@@ -84,10 +84,8 @@ export async function runGc(env: Bindings, opts: GcOptions = {}) {
     t - s.gc.pending_upload_ttl_hours * 3_600_000,
   );
 
-  const storages = await all<Pick<StorageRow, "id" | "status" | "keep_objects" | "prefix" | "scrub">>(
-    db,
-    "SELECT id, status, keep_objects, prefix, scrub FROM storages ORDER BY created_at",
-  );
+  // Only `deleting` is final; everything else about a backend is read again where it matters.
+  const storages = await all<Pick<StorageRow, "id" | "status">>(db, "SELECT id, status FROM storages ORDER BY created_at");
 
   // 1b. Backends being deleted: delete their projects as their owners would, ≤ 90 at a time.
   for (const st of storages.filter((x) => x.status === "deleting")) {
@@ -146,14 +144,19 @@ export async function runGc(env: Bindings, opts: GcOptions = {}) {
   // 4. Remove objects of deleted blobs, then their rows; oldest first, one storage at a time
   //    (index blobs_gc). A storage that cannot be reached is skipped and costs nothing: its rows
   //    wait without holding up the others. A disabled storage is not called at all; one being
-  //    deleted with keep_objects only loses its rows.
-  for (const { id: storageId, status, keep_objects } of storages) {
+  //    deleted with keep_objects only loses its rows. The state is read here, not at the start of
+  //    the run, and again before every request that deletes objects (mayDeleteObjects).
+  for (const { id: storageId } of storages) {
     if (rows <= 0) break;
-    if (status === "disabled") continue;
-    if (status === "deleting" && keep_objects) {
+    const st = await one<Pick<StorageRow, "status" | "keep_objects">>(db, "SELECT status, keep_objects FROM storages WHERE id = ?", storageId);
+    if (!st || st.status === "disabled") continue;
+    if (st.status === "deleting" && st.keep_objects) {
+      // Checked by every statement: switching back to objects=delete stops it.
       await drain(
         rows,
-        `DELETE FROM blobs WHERE id IN (SELECT id FROM blobs WHERE status = 'deleted' AND storage_id = ? LIMIT ${WRITE_BATCH})`,
+        `DELETE FROM blobs WHERE id IN (SELECT id FROM blobs WHERE status = 'deleted' AND storage_id = ? LIMIT ${WRITE_BATCH})
+           AND EXISTS (SELECT 1 FROM storages WHERE id = ? AND status = 'deleting' AND keep_objects = 1)`,
+        storageId,
         storageId,
       );
       continue;
@@ -168,9 +171,9 @@ export async function runGc(env: Bindings, opts: GcOptions = {}) {
     );
     if (group.length === 0) continue;
     if (group.length === want) result.more = true;
-    let s3;
+    let s3, row: StorageRow;
     try {
-      ({ s3 } = await storageFor(env, storageId, { any: true }));
+      ({ s3, row } = await storageFor(env, storageId, { any: true }));
     } catch (e) {
       console.error(`gc: storage ${storageId}:`, e);
       result.errors++;
@@ -181,6 +184,7 @@ export async function runGc(env: Bindings, opts: GcOptions = {}) {
     const retry: string[] = [];
     // Abort unfinished multipart uploads (one request each, 6 in parallel).
     const multipart = group.filter((b) => b.upload_id).slice(0, budget);
+    if (multipart.length && !(await mayDeleteObjects(db, row))) continue;
     budget -= multipart.length;
     const aborted = new Set<string>();
     await pool(multipart, 6, async (b) => {
@@ -196,7 +200,8 @@ export async function runGc(env: Bindings, opts: GcOptions = {}) {
     });
     // Delete objects in batches of 1000 keys.
     for (const batch of chunks(group.filter((b) => !b.upload_id || aborted.has(b.id)), 1000)) {
-      if (budget-- <= 0) break;
+      if (budget <= 0 || !(await mayDeleteObjects(db, row))) break;
+      budget--;
       try {
         const failed = new Set(await s3.deleteMany(batch.map((b) => b.object_key)));
         for (const b of batch) (failed.has(b.object_key) ? retry : purged).push(b.id);
@@ -249,7 +254,9 @@ export async function runGc(env: Bindings, opts: GcOptions = {}) {
     result.scrub_requests += used;
   }
 
-  // 6. Usage counters are maintained incrementally; recompute them to heal any drift.
+  // 6. Usage counters are maintained incrementally; recompute them to heal any drift. A user's
+  //    usage counts every active project, including those of a deleting backend that GC has not
+  //    flagged yet: flagging one releases its usage (deleteProjectStmts), exactly once.
   if (opts.reconcile) {
     await db.batch([
       db.prepare(
@@ -259,8 +266,7 @@ export async function runGc(env: Bindings, opts: GcOptions = {}) {
          WHERE status = 'active'`,
       ),
       db.prepare(
-        `UPDATE users SET used_bytes = (SELECT COALESCE(SUM(used_bytes), 0) FROM projects WHERE owner_id = users.id AND status = 'active'
-           AND storage_id NOT IN (SELECT id FROM storages WHERE status = 'deleting'))`,
+        "UPDATE users SET used_bytes = (SELECT COALESCE(SUM(used_bytes), 0) FROM projects WHERE owner_id = users.id AND status = 'active')",
       ),
     ]);
     result.reconciled = true;

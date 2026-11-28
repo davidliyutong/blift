@@ -16,9 +16,9 @@ const nameTaken = () => conflict("name_taken", "you already have a project with 
  * gone for users but holds the name until GC deletes it; the returned statements delete it now.
  */
 async function claimName(db: DB, ownerId: string, name: string): Promise<Stmt[]> {
-  const p = await one<{ id: string; owner_id: string; used_bytes: number; storage_status: string | null }>(
+  const p = await one<{ id: string; storage_status: string | null }>(
     db,
-    `SELECT p.id, p.owner_id, p.used_bytes, st.status AS storage_status FROM projects p LEFT JOIN storages st ON st.id = p.storage_id
+    `SELECT p.id, st.status AS storage_status FROM projects p LEFT JOIN storages st ON st.id = p.storage_id
      WHERE p.owner_id = ? AND p.name = ? COLLATE NOCASE AND p.status = 'active'`,
     ownerId,
     name,
@@ -38,38 +38,57 @@ r.get("/", async (c) => {
   return c.json({ projects: rows.map((p) => toProject(c, p)) });
 });
 
+/** The backend a new project goes to: the one asked for, or the default. Must be active. */
+async function newProjectStorage(db: DB, storageId: unknown): Promise<string> {
+  const storage = storageId
+    ? await one<{ id: string; status: string }>(db, "SELECT id, status FROM storages WHERE id = ? AND status != 'deleting'", storageId)
+    : await one<{ id: string; status: string }>(db, "SELECT id, status FROM storages WHERE status = 'active' ORDER BY is_default DESC, created_at LIMIT 1");
+  if (!storage) throw storageId ? notFound("storage") : notConfigured("no storage backend configured yet; ask an admin");
+  if (storage.status !== "active") throw storageDisabled();
+  return storage.id;
+}
+
 r.post("/", async (c) => {
+  const db = c.env.DB;
   const u = requireUser(c);
   const b = await body(c);
   const name = projectName(b.name);
   const description = typeof b.description === "string" ? b.description.trim().slice(0, 1000) : "";
-  const storage = b.storage_id
-    ? await one<{ id: string; status: string }>(c.env.DB, "SELECT id, status FROM storages WHERE id = ? AND status != 'deleting'", b.storage_id)
-    : await one<{ id: string; status: string }>(
-        c.env.DB,
-        "SELECT id, status FROM storages WHERE status = 'active' ORDER BY is_default DESC, created_at LIMIT 1",
-      );
-  if (!storage) throw b.storage_id ? notFound("storage") : notConfigured("no storage backend configured yet; ask an admin");
-  if (storage.status !== "active") throw storageDisabled();
-  const release = await claimName(c.env.DB, u.id, name);
+  const storageId = await newProjectStorage(db, b.storage_id);
+  const release = await claimName(db, u.id, name);
 
   const id = newId();
   const t = now();
-  await c.env.DB.batch([
+  // The insert checks again that the backend is active: it may have been disabled, deleted or
+  // removed (when it was unused) since it was read. Releasing the old name is harmless either way.
+  const results = await db.batch([
     ...release,
     stmt(
-      c.env.DB,
-      "INSERT INTO projects (id, name, description, owner_id, storage_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      db,
+      `INSERT INTO projects (id, name, description, owner_id, storage_id, created_at, updated_at)
+       SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM storages WHERE id = ? AND status = 'active')`,
       id,
       name,
       description,
       u.id,
-      storage.id,
+      storageId,
       t,
       t,
+      storageId,
     ),
-    stmt(c.env.DB, "INSERT INTO project_members (project_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)", id, u.id, t),
+    stmt(
+      db,
+      "INSERT INTO project_members (project_id, user_id, role, created_at) SELECT ?, ?, 'owner', ? WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?)",
+      id,
+      u.id,
+      t,
+      id,
+    ),
   ]);
+  if (!results[release.length].meta.changes) {
+    await newProjectStorage(db, b.storage_id); // the reason, when it can still be read
+    throw storageDisabled();
+  }
   return c.json(toProject(c, await loadProject(c, id, "viewer", { disabled: true })), 201);
 });
 

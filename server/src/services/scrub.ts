@@ -16,7 +16,7 @@
 // request that starts it does a few pages and GC continues it. State lives in storages.scrub
 // (JSON) and every page is saved with a compare-and-set on the previous state, so two runs
 // that overlap cannot count a page twice.
-import { all, now, one, run, type DB } from "../db";
+import { all, now, run, type DB } from "../db";
 import type { Bindings } from "../env";
 import type { S3 } from "../lib/s3";
 import { storageFor, type StorageRow } from "./storage";
@@ -91,17 +91,20 @@ async function save(db: DB, id: string, prev: string, next: ScrubState) {
   return (await run(db, "UPDATE storages SET scrub = ? WHERE id = ? AND scrub = ?", JSON.stringify(next), id, prev)) > 0;
 }
 
-/** Starts (or restarts) a scrub. */
+/** Starts (or restarts) a scrub, unless the backend is being deleted. Returns whether it started. */
 export async function startScrub(db: DB, id: string) {
-  await run(db, "UPDATE storages SET scrub = ? WHERE id = ?", JSON.stringify(newScrub()), id);
+  return (await run(db, "UPDATE storages SET scrub = ? WHERE id = ? AND status != 'deleting'", JSON.stringify(newScrub()), id)) > 0;
 }
 
-/** Cancels a running scrub; its counters so far are kept. */
+/**
+ * Cancels a running scrub; its counters so far are kept. One statement against the state as it
+ * is when it runs, so a page saved meanwhile cannot undo it (that page's compare-and-set fails
+ * instead). Returns whether a scrub was canceled.
+ */
 export async function cancelScrub(db: DB, id: string) {
-  const row = await one<{ scrub: string | null }>(db, "SELECT scrub FROM storages WHERE id = ?", id);
-  const s = parseScrub(row?.scrub ?? null);
-  if (!row?.scrub || s?.status !== "running") return;
-  await save(db, id, row.scrub, { ...s, status: "canceled", finished_at: now() });
+  const sql = `UPDATE storages SET scrub = json_set(scrub, '$.status', 'canceled', '$.finished_at', ?)
+               WHERE id = ? AND json_extract(scrub, '$.status') = 'running'`;
+  return (await run(db, sql, now(), id)) > 0;
 }
 
 type FileRow = { id: string; project_id: string; object_key: string; size: number; status: string; created_at: number };

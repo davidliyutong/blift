@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp, isSharePage, resolveAlias } from "../src/app";
 import { all } from "../src/db";
 import { migrate } from "../src/db/migrations";
@@ -91,6 +91,38 @@ describe("s3", () => {
   });
   it("encodes Content-Disposition per RFC 6266", () => {
     expect(contentDisposition("你好 a.txt")).toBe(`attachment;filename="___a.txt";filename*=UTF-8''%E4%BD%A0%E5%A5%BD%20a.txt`);
+  });
+
+  describe("ListObjectsV2 responses", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const s3 = new S3({ endpoint: "http://s3.test:9000", region: "us-east-1", bucket: "files", accessKeyId: "AK", secretAccessKey: "SK", pathStyle: true });
+    const answer = (body: string) => vi.stubGlobal("fetch", async () => new Response(body, { status: 200 }));
+    const result = (inner: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?>\n<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>files</Name><Prefix>pre/</Prefix>${inner}</ListBucketResult>\n`;
+    const entry = (key: string, size: number) => `<Contents><Key>${key}</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified><Size>${size}</Size></Contents>`;
+
+    it("parses a page", async () => {
+      answer(result(`<KeyCount>2</KeyCount><IsTruncated>true</IsTruncated>${entry("pre/a&amp;b", 3)}${entry("pre/c", 0)}`));
+      expect(await s3.list("pre/", "")).toEqual({ objects: [{ key: "pre/a&b", size: 3 }, { key: "pre/c", size: 0 }], truncated: true });
+      answer(result("<KeyCount>0</KeyCount><IsTruncated>false</IsTruncated>"));
+      expect(await s3.list("pre/", "")).toEqual({ objects: [], truncated: false });
+    });
+
+    it("rejects what is not a complete listing instead of reading it as an empty bucket", async () => {
+      for (const body of [
+        "<!doctype html><html><body>Sign in to continue</body></html>",
+        "",
+        result(`<IsTruncated>false</IsTruncated>${entry("pre/a", 1)}`).slice(0, -30), // cut off
+        result(""), // no IsTruncated
+        result("<IsTruncated>true</IsTruncated>"), // truncated without keys
+        result(`<KeyCount>2</KeyCount><IsTruncated>false</IsTruncated>${entry("pre/a", 1)}`),
+        result(`<IsTruncated>false</IsTruncated><Contents><Key>pre/a</Key></Contents>`), // no size
+        result(`<IsTruncated>false</IsTruncated>${entry("other/a", 1)}`), // prefix ignored
+      ]) {
+        answer(body);
+        await expect(s3.list("pre/", ""), body).rejects.toThrow(/InvalidResponse: ListObjectsV2/);
+      }
+    });
   });
 });
 

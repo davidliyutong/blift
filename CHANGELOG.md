@@ -21,6 +21,14 @@ All notable changes are documented here. The format follows
   disabled first, and its prefix can no longer change; both answer `storage_in_use` (409).
   Deleting a backend in use answers `storage_in_use` instead of `conflict`.
 
+### Fixed
+
+- A project deleted twice at the same time (by its owner and an admin, or together with its
+  owner's account) no longer releases its usage twice, which could leave the owner's usage below
+  what their files take.
+- Creating a project while an admin removes its unused storage backend can no longer leave the
+  project on a backend that no longer exists; the request fails instead.
+
 ## [0.3.0] - 2026-11-14
 
 ### Added
