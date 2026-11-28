@@ -128,24 +128,32 @@ export function StoragesPage() {
     toast.success(t(status === "disabled" ? "storages.disabledToast" : "storages.enabledToast", { name: s.name }));
   };
 
+  /** Reports how a scrub that is no longer running ended. */
+  const scrubEnded = (scrub: Scrub) => {
+    if (scrub.status === "failed") toast.error(t("storages.scrubFailed"), scrub.error ?? undefined);
+    else if (scrub.status === "canceled") toast.success(t("storages.scrubCanceled"));
+    else if (scrub.status === "done") {
+      const n = scrubProblems(scrub);
+      if (n === 0) toast.success(t("storages.scrubFinished"));
+      else toast.warning(t("storages.scrubFinished"), t("storages.scrubProblems", { n }));
+    }
+  };
+
   const startScrub = (s: AdminStorage) =>
     run(async () => {
       const next = await api.admin.startScrub(s.id);
       replace(next);
-      const scrub = next.scrub;
-      if (!scrub || scrub.status === "running") toast.success(t("storages.scrubStarted"));
-      else if (scrub.status === "failed") toast.error(t("storages.scrubFailed"), scrub.error ?? undefined);
-      else if (scrub.status === "done") {
-        const n = scrubProblems(scrub);
-        if (n === 0) toast.success(t("storages.scrubFinished"));
-        else toast.warning(t("storages.scrubFinished"), t("storages.scrubProblems", { n }));
-      }
+      if (!next.scrub || next.scrub.status === "running") toast.success(t("storages.scrubStarted"));
+      else scrubEnded(next.scrub);
     });
 
+  // The answer says what happened: canceled, or finished (or failed) before the cancel arrived.
+  // Still running only when someone restarted it right after; the list shows that.
   const cancelScrub = (s: AdminStorage) =>
     run(async () => {
-      replace(await api.admin.cancelScrub(s.id));
-      toast.success(t("storages.scrubCanceled"));
+      const next = await api.admin.cancelScrub(s.id);
+      replace(next);
+      if (next.scrub && next.scrub.status !== "running") scrubEnded(next.scrub);
     });
 
   const addButton = (
