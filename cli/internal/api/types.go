@@ -214,6 +214,21 @@ type CLILogin struct {
 }
 
 type LoginResult struct {
-	Token string `json:"token"`
-	User  User   `json:"user"`
+	Token string      `json:"token"`
+	User  User        `json:"user"`
+	Scope *TokenScope `json:"scope"` // nil = full access
+}
+
+// TokenScope is what a limited CLI login may do (see "Token scopes" in docs/API.md): the listed
+// projects with an access level each, and Others for every other project. nil = full access.
+type TokenScope struct {
+	Projects []ScopeGrant `json:"projects"`
+	Others   string       `json:"others"` // "none", "read", "write" or "manage"
+}
+
+type ScopeGrant struct {
+	ProjectID     string  `json:"project_id"`
+	Access        string  `json:"access"` // "read", "write" or "manage"
+	ProjectName   *string `json:"project_name"`   // nil: the project is gone
+	OwnerUsername *string `json:"owner_username"`
 }

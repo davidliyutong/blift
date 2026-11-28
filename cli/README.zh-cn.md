@@ -36,7 +36,7 @@ go test ./... && go vet ./...
 | 命令 | 说明 |
 | --- | --- |
 | `blift login [--server URL] [--no-browser] [--token T \| --api-key K]` | 浏览器设备码授权登录；或用 API key（网页「账户设置 → API keys」创建，默认读 `BLIFT_API_KEY`）换取会话；或直接使用令牌 |
-| `blift logout` / `whoami` / `version` | 退出、查看当前用户、版本 |
+| `blift logout` / `whoami` / `version` | 退出、查看当前用户及本次登录的权限（完整权限，或可访问的项目与权限档）、版本 |
 | `blift project ls\|create\|info\|rm\|rename\|members\|add-member\|rm-member` | 项目管理（别名 `projects`、`p`） |
 | `blift ls [项目[:路径]] [-r] [--sort name\|size\|time] [--query 文本] [-n 100] [-a]` | 不带参数时列出你的项目；否则列出该文件夹，文件夹在前（默认最多 100 项，`-n/--limit` 调整，`-a/--all` 全部）；`-r` 列出其下所有文件及路径；`--query` 在整个项目中搜索 |
 | `blift cp [-r] <来源>... <目标> [--overwrite] [-j 4] [-P 4]` | 在本地路径与 `项目:路径` 之间复制：上传和下载，单个文件或整棵目录树（见下文） |
@@ -60,7 +60,8 @@ go test ./... && go vet ./...
 
 项目中的位置写作 `项目:路径`，与 `scp`、`rclone` 相同：`datasets` 或 `datasets:` 是项目本身，
 `datasets:runs/42/model.ckpt` 是文件，`datasets:runs/` 是文件夹。项目可以是 ID、名称或 `所有者/名称`：
-ID 精确匹配优先；同名时优先自己拥有的项目，仍有歧义则报错并列出候选。文件夹最多嵌套 16 层。
+ID 精确匹配优先；同名时优先自己拥有的项目，仍有歧义则报错并列出候选。只能访问部分项目（其他项目无权限）的
+受限登录看不到你的全部项目，因此裸名只指你自己的项目，别人的项目请写 `所有者/名称` 或 ID。文件夹最多嵌套 16 层。
 
 `blift cp` 靠这个冒号区分远端和本地，所以文件名里带冒号的本地文件要写成 `./a:b`。规则与 `cp`、`rsync` 一致：
 

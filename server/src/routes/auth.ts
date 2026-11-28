@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { clearSessionCookie, clientName, createSession, NO_EXPIRY, requireUser, setSessionCookie } from "../auth";
+import { clearSessionCookie, clientName, createSession, NO_EXPIRY, requireFullAccess, setSessionCookie } from "../auth";
 import { all, now, one, run, stmt } from "../db";
 import type { AppEnv, UserRow } from "../env";
 import { decrypt, encrypt, hashPassword, sha256Hex, verifyPassword } from "../lib/crypto";
@@ -9,6 +9,7 @@ import { DAV_PASSWORD_PREFIX, newApiKey, newDavPassword, newId } from "../lib/id
 import { newTotpSecret, otpauthUrl, verifyTotp } from "../lib/totp";
 import { toDavPassword, type DavPassword } from "../services/dav";
 import { loadProject } from "../services/projects";
+import { checkScopeProjects, describeScope, describeScopes, parseScope, scopeInput, scopeJson } from "../services/scope";
 import { getSettings } from "../services/settings";
 import { toUser } from "../services/users";
 
@@ -77,13 +78,21 @@ r.post("/logout", async (c) => {
 r.get("/me", async (c) => {
   const u = c.get("user");
   if (!u) throw unauthorized();
-  return c.json({ user: toUser(u, await getSettings(c.env.DB)), mfa_pending: !!c.get("session")?.mfa_pending });
+  const sess = c.get("session");
+  return c.json({
+    user: toUser(u, await getSettings(c.env.DB)),
+    mfa_pending: !!sess?.mfa_pending,
+    scope: await describeScope(c.env.DB, sess?.scope ?? null),
+  });
 });
+
+// ---- Account settings: full-access tokens only (a limited CLI token cannot widen itself by
+// creating keys, approving logins or changing the password; see services/scope.ts).
 
 // ---- TOTP management
 
 r.post("/totp/setup", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   if (u.totp_enabled) throw conflict("conflict", "two-factor authentication is already enabled");
   const secret = newTotpSecret();
   await run(c.env.DB, "UPDATE users SET totp_secret = ? WHERE id = ?", await encrypt(c.env.APP_SECRET, secret), u.id);
@@ -92,7 +101,7 @@ r.post("/totp/setup", async (c) => {
 });
 
 r.post("/totp/enable", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   const code = str((await body(c)).code, "code", 16);
   if (u.totp_enabled) throw conflict("conflict", "two-factor authentication is already enabled");
   if (!u.totp_secret) throw conflict("conflict", "call /api/auth/totp/setup first");
@@ -102,7 +111,7 @@ r.post("/totp/enable", async (c) => {
 });
 
 r.post("/totp/disable", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   const code = str((await body(c)).code, "code", 16);
   if (!u.totp_enabled || !u.totp_secret) throw conflict("conflict", "two-factor authentication is not enabled");
   if (!(await verifyTotp(await decrypt(c.env.APP_SECRET, u.totp_secret), code))) throw invalidCode();
@@ -113,7 +122,7 @@ r.post("/totp/disable", async (c) => {
 // ---- Local password (bootstrap admin, or admins adding a fallback login)
 
 r.post("/password", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   const b = await body(c);
   if (u.password_hash) {
     if (!(await verifyPassword(String(b.current_password ?? ""), u.password_hash)))
@@ -133,7 +142,7 @@ r.post("/password", async (c) => {
 // ---- Sessions (web logins and CLI tokens)
 
 r.get("/sessions", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   const current = c.get("session")!.id;
   const rows = await all<{
     id: string;
@@ -143,21 +152,28 @@ r.get("/sessions", async (c) => {
     last_used_at: number;
     expires_at: number;
     api_key_name: string | null;
+    scope: string | null;
   }>(
     c.env.DB,
-    `SELECT s.id, s.kind, s.name, s.created_at, s.last_used_at, s.expires_at, k.name AS api_key_name
+    `SELECT s.id, s.kind, s.name, s.created_at, s.last_used_at, s.expires_at, k.name AS api_key_name, s.scope
      FROM sessions s LEFT JOIN api_keys k ON k.id = s.api_key_id
      WHERE s.user_id = ? AND s.expires_at > ? AND s.mfa_pending = 0 ORDER BY s.last_used_at DESC`,
     u.id,
     now(),
   );
+  const scopes = await describeScopes(c.env.DB, rows.map((s) => parseScope(s.scope)));
   return c.json({
-    sessions: rows.map((s) => ({ ...s, expires_at: s.expires_at >= NO_EXPIRY ? null : s.expires_at, current: s.id === current })),
+    sessions: rows.map((s, i) => ({
+      ...s,
+      expires_at: s.expires_at >= NO_EXPIRY ? null : s.expires_at,
+      current: s.id === current,
+      scope: scopes[i],
+    })),
   });
 });
 
 r.delete("/sessions/:id", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   const n = await run(c.env.DB, "DELETE FROM sessions WHERE id = ? AND user_id = ?", c.req.param("id"), u.id);
   if (!n) throw notFound("session");
   if (c.req.param("id") === c.get("session")!.id) clearSessionCookie(c);
@@ -183,9 +199,11 @@ type ApiKeyRow = {
   last_used_at: number | null;
   created_at: number;
   session_count: number;
+  /** JSON (services/scope.ts); null = full access. */
+  scope: string | null;
 };
 
-const toApiKey = (k: ApiKeyRow) => ({
+const toApiKey = (k: ApiKeyRow, scope: Awaited<ReturnType<typeof describeScope>>) => ({
   id: k.id,
   name: k.name,
   prefix: k.prefix,
@@ -196,10 +214,11 @@ const toApiKey = (k: ApiKeyRow) => ({
   last_used_at: k.last_used_at,
   created_at: k.created_at,
   session_count: k.session_count,
+  scope,
 });
 
 r.get("/api-keys", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   const rows = await all<ApiKeyRow>(
     c.env.DB,
     `SELECT k.*, (SELECT COUNT(*) FROM sessions s WHERE s.api_key_id = k.id AND s.expires_at > ?) AS session_count
@@ -207,17 +226,20 @@ r.get("/api-keys", async (c) => {
     now(),
     u.id,
   );
-  return c.json({ api_keys: rows.map(toApiKey) });
+  const scopes = await describeScopes(c.env.DB, rows.map((k) => parseScope(k.scope)));
+  return c.json({ api_keys: rows.map((k, i) => toApiKey(k, scopes[i])) });
 });
 
 r.post("/api-keys", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   const b = await body(c);
   const name = str(b.name, "name", 100);
   const maxUses = b.max_uses == null ? null : int(b.max_uses, "max_uses", 1, 1_000_000);
   const expiresIn = b.expires_in == null ? null : int(b.expires_in, "expires_in", 60, 3650 * 86400);
   const sessionTtl =
     b.session_ttl === undefined ? DEFAULT_SESSION_TTL : b.session_ttl === null ? null : int(b.session_ttl, "session_ttl", 86400, 3650 * 86400);
+  const scope = scopeInput(b.scope);
+  await checkScopeProjects(c.env.DB, u, scope);
   const key = newApiKey();
   const row: ApiKeyRow = {
     id: newId(),
@@ -230,10 +252,11 @@ r.post("/api-keys", async (c) => {
     last_used_at: null,
     created_at: now(),
     session_count: 0,
+    scope: scopeJson(scope),
   };
   await run(
     c.env.DB,
-    "INSERT INTO api_keys (id, user_id, name, key_hash, prefix, max_uses, expires_at, session_ttl, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO api_keys (id, user_id, name, key_hash, prefix, max_uses, expires_at, session_ttl, scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     row.id,
     u.id,
     row.name,
@@ -242,14 +265,15 @@ r.post("/api-keys", async (c) => {
     row.max_uses,
     row.expires_at,
     row.session_ttl,
+    row.scope,
     row.created_at,
   );
-  return c.json({ ...toApiKey(row), key }, 201);
+  return c.json({ ...toApiKey(row, await describeScope(c.env.DB, scope)), key }, 201);
 });
 
 // ?revoke_sessions=1 also signs out the CLI sessions created with the key.
 r.delete("/api-keys/:id", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   const id = c.req.param("id");
   const db = c.env.DB;
   const stmts = [stmt(db, "DELETE FROM api_keys WHERE id = ? AND user_id = ?", id, u.id)];
@@ -263,7 +287,7 @@ r.delete("/api-keys/:id", async (c) => {
 // ---- WebDAV passwords: what WebDAV clients sign in with (see services/dav.ts)
 
 r.get("/dav-passwords", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   const rows = await all<DavPassword & { project_name: string | null }>(
     c.env.DB,
     `SELECT d.*, p.name AS project_name FROM dav_passwords d LEFT JOIN projects p ON p.id = d.project_id AND p.status = 'active'
@@ -274,7 +298,7 @@ r.get("/dav-passwords", async (c) => {
 });
 
 r.post("/dav-passwords", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   const b = await body(c);
   const name = str(b.name, "name", 100);
   const projectId = b.project_id ? (await loadProject(c, str(b.project_id, "project_id", 64), "viewer")).id : null;
@@ -313,7 +337,7 @@ r.post("/dav-passwords", async (c) => {
 });
 
 r.delete("/dav-passwords/:id", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   if (!(await run(c.env.DB, "DELETE FROM dav_passwords WHERE id = ? AND user_id = ?", c.req.param("id"), u.id))) throw notFound("WebDAV password");
   return c.body(null, 204);
 });

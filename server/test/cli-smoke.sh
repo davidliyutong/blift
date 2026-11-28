@@ -41,6 +41,21 @@ ok "blift login with BLIFT_API_KEY / --api-key (single use)"
 "$BLIFT" project info demo | grep -q "local · Singapore" || fail "project info storage location"
 ok "project create / ls / info"
 
+# A key limited to reading demo: its login says so, reads work, writes and new projects do not.
+DEMO_ID=$("$BLIFT" --json project info demo | grep -oE '"id": "[a-z0-9]{16}"' | head -1 | grep -oE '[a-z0-9]{16}')
+RKEY=$(j -X POST "$BASE/api/auth/api-keys" -d "{\"name\":\"reader\",\"max_uses\":1,\"scope\":{\"projects\":[{\"project_id\":\"$DEMO_ID\",\"access\":\"read\"}]}}" | grep -oE 'bliftk_[0-9A-Za-z]{32}')
+[ -n "$RKEY" ] || fail "create scoped API key"
+RCFG="$WORK/config-reader"
+XDG_CONFIG_HOME="$RCFG" "$BLIFT" login --server "$BASE" --api-key "$RKEY" 2>"$WORK/reader.out" || fail "scoped login: $(cat "$WORK/reader.out")"
+grep -q "Access: admin/demo read; other projects: none" "$WORK/reader.out" || fail "scoped login output: $(cat "$WORK/reader.out")"
+XDG_CONFIG_HOME="$RCFG" "$BLIFT" whoami | grep -q "admin/demo read" || fail "whoami shows the scope"
+XDG_CONFIG_HOME="$RCFG" "$BLIFT" ls demo >/dev/null || fail "scoped ls"
+printf 'x' >"$WORK/x.txt"
+XDG_CONFIG_HOME="$RCFG" "$BLIFT" upload demo "$WORK/x.txt" 2>"$WORK/reader.err" && fail "read-only login uploaded"
+grep -q "limited to some projects" "$WORK/reader.err" || fail "scoped upload message: $(cat "$WORK/reader.err")"
+XDG_CONFIG_HOME="$RCFG" "$BLIFT" project create other 2>/dev/null && fail "scoped login created a project"
+ok "API key limited to one project, read-only (login and whoami show it, writes refused)"
+
 mkdir -p "$WORK/up" "$WORK/down" "$WORK/shared"
 printf 'hello from the cli\n' >"$WORK/up/hello.txt"
 head -c $((100 * 1024 * 1024 + 7)) /dev/urandom >"$WORK/up/big.bin"

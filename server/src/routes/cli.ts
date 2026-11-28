@@ -1,14 +1,16 @@
 // Device-authorization flow for the CLI: the CLI gets a user code, the user approves it in the
-// browser, the CLI polls and receives a token.
+// browser (choosing what the token may do, see services/scope.ts), the CLI polls and receives a
+// token.
 import { Hono } from "hono";
-import { createSession, requireUser } from "../auth";
+import { createSession, requireFullAccess } from "../auth";
 import { now, one, run } from "../db";
 import type { AppEnv, UserRow } from "../env";
 import { sha256Hex } from "../lib/crypto";
-import { ApiError, notFound } from "../lib/errors";
+import { ApiError, badRequest, notFound } from "../lib/errors";
 import { body, optStr, publicOrigin, str } from "../lib/http";
 import { newUserCode, randomString } from "../lib/ids";
 import { installScript, RELEASE_DOWNLOADS, RELEASES } from "../lib/install";
+import { checkScopeProjects, describeScope, parseScope, scopeInput, scopeJson } from "../services/scope";
 import { getSettings } from "../services/settings";
 import { toUser } from "../services/users";
 import { VERSION } from "../version";
@@ -22,6 +24,8 @@ type LoginRow = {
   client_name: string;
   status: "pending" | "approved" | "denied" | "consumed";
   user_id: string | null;
+  /** Chosen when approving (JSON); null = full access. */
+  scope: string | null;
   created_at: number;
   expires_at: number;
 };
@@ -118,8 +122,9 @@ r.post("/login/poll", async (c) => {
     throw oauthError("expired_token", "login request already used");
   const user = await one<UserRow>(c.env.DB, "SELECT * FROM users WHERE id = ? AND status = 'active'", row.user_id);
   if (!user) throw oauthError("access_denied", "account disabled");
-  const token = await createSession(c, user.id, "cli", row.client_name, false);
-  return c.json({ token, user: toUser(user, await getSettings(c.env.DB)) });
+  const scope = parseScope(row.scope);
+  const token = await createSession(c, user.id, "cli", row.client_name, false, { scope });
+  return c.json({ token, user: toUser(user, await getSettings(c.env.DB)), scope: await describeScope(c.env.DB, scope) });
 });
 
 // Unattended login with an API key (Account → API keys): `blift login --api-key`, or install.sh
@@ -131,25 +136,27 @@ r.post("/login/api-key", async (c) => {
   const db = c.env.DB;
   const t = now();
   const invalid = () => new ApiError(401, "invalid_api_key", "API key is invalid, expired or used up");
-  const row = await one<UserRow & { key_id: string; key_session_ttl: number | null }>(
+  const row = await one<UserRow & { key_id: string; key_session_ttl: number | null; key_scope: string | null }>(
     db,
-    `SELECT u.*, k.id AS key_id, k.session_ttl AS key_session_ttl FROM api_keys k JOIN users u ON u.id = k.user_id
+    `SELECT u.*, k.id AS key_id, k.session_ttl AS key_session_ttl, k.scope AS key_scope FROM api_keys k JOIN users u ON u.id = k.user_id
      WHERE k.key_hash = ? AND (k.expires_at IS NULL OR k.expires_at > ?) AND (k.max_uses IS NULL OR k.use_count < k.max_uses)`,
     await sha256Hex(key),
     t,
   );
   if (!row) throw invalid();
-  const { key_id: keyId, key_session_ttl: ttl, ...user } = row;
+  const { key_id: keyId, key_session_ttl: ttl, key_scope: keyScope, ...user } = row;
   if (user.status !== "active") throw new ApiError(403, "account_disabled", "account disabled");
   // Count the use first; the WHERE clause enforces max_uses atomically.
   if (!(await run(db, "UPDATE api_keys SET use_count = use_count + 1, last_used_at = ? WHERE id = ? AND (max_uses IS NULL OR use_count < max_uses)", t, keyId)))
     throw invalid();
-  const token = await createSession(c, user.id, "cli", clientName, false, { apiKeyId: keyId, ttl: ttl == null ? null : ttl * 1000 });
+  const scope = parseScope(keyScope);
+  const token = await createSession(c, user.id, "cli", clientName, false, { apiKeyId: keyId, ttl: ttl == null ? null : ttl * 1000, scope });
   c.set("statsUser", user.id);
-  return c.json({ token, user: toUser(user, await getSettings(db)) });
+  return c.json({ token, user: toUser(user, await getSettings(db)), scope: await describeScope(db, scope) });
 });
 
-const findPending = async (c: Parameters<typeof requireUser>[0]) => {
+// Approving needs a full-access session: a limited CLI token must not mint another token.
+const findPending = async (c: Parameters<typeof requireFullAccess>[0]) => {
   const code = c.req.param("code")!.toUpperCase();
   const row = await one<LoginRow>(c.env.DB, "SELECT * FROM cli_logins WHERE user_code = ?", code);
   if (!row || row.expires_at < now()) throw notFound("login request");
@@ -157,7 +164,7 @@ const findPending = async (c: Parameters<typeof requireUser>[0]) => {
 };
 
 r.get("/login/:code", async (c) => {
-  requireUser(c);
+  requireFullAccess(c);
   const row = await findPending(c);
   return c.json({
     user_code: row.user_code,
@@ -168,16 +175,37 @@ r.get("/login/:code", async (c) => {
   });
 });
 
+// Body {scope?}: what the new token may do; without one it gets full access.
 r.post("/login/:code/approve", async (c) => {
-  const u = requireUser(c);
+  const u = requireFullAccess(c);
   const row = await findPending(c);
-  if (!(await run(c.env.DB, "UPDATE cli_logins SET status = 'approved', user_id = ? WHERE id = ? AND status = 'pending'", u.id, row.id)))
-    throw notFound("pending login request");
+  // No body (older clients) approves with full access; anything else must be a JSON object, so a
+  // limited approval that cannot be read never turns into a full one.
+  const raw = (await c.req.text()).trim();
+  let b: { scope?: unknown } = {};
+  if (raw) {
+    try {
+      b = JSON.parse(raw);
+    } catch {
+      throw badRequest("invalid JSON body");
+    }
+    if (!b || typeof b !== "object" || Array.isArray(b)) throw badRequest("the body must be a JSON object");
+  }
+  const scope = scopeInput(b.scope);
+  await checkScopeProjects(c.env.DB, u, scope);
+  const approved = await run(
+    c.env.DB,
+    "UPDATE cli_logins SET status = 'approved', user_id = ?, scope = ? WHERE id = ? AND status = 'pending'",
+    u.id,
+    scopeJson(scope),
+    row.id,
+  );
+  if (!approved) throw notFound("pending login request");
   return c.body(null, 204);
 });
 
 r.post("/login/:code/deny", async (c) => {
-  requireUser(c);
+  requireFullAccess(c);
   const row = await findPending(c);
   await run(c.env.DB, "UPDATE cli_logins SET status = 'denied' WHERE id = ? AND status = 'pending'", row.id);
   return c.body(null, 204);

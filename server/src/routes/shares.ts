@@ -3,14 +3,15 @@ import { getCookie, setCookie } from "hono/cookie";
 import type { JWTPayload } from "jose";
 import { isSecure, requireUser } from "../auth";
 import { all, now, one, run } from "../db";
-import type { AppEnv, Ctx } from "../env";
+import type { AppEnv, Ctx, UserRow } from "../env";
 import { hashPassword, verifyPassword } from "../lib/crypto";
 import { ApiError, badRequest, forbidden, notFound, storageDisabled } from "../lib/errors";
 import { body, int, isLinkPreview, publicOrigin, str, wantsPage } from "../lib/http";
 import { newId, newShareToken } from "../lib/ids";
 import { signJwt, verifyJwt } from "../lib/jwt";
 import { contentDisposition } from "../lib/s3";
-import { BLOB_SELECT, listBlobs, loadProject, type BlobKind, type BlobRow } from "../services/projects";
+import { BLOB_SELECT, listBlobs, loadProject, RANK, type BlobKind, type BlobRow, type MemberRole } from "../services/projects";
+import { callerScope, insufficientScope, scopeRank } from "../services/scope";
 import { addStats } from "../services/stats";
 import { storageFor } from "../services/storage";
 import { chainOf, chainsOf, dirInfo, findPath, requireDir, splitPath, subtreeFiles } from "../services/tree";
@@ -50,13 +51,28 @@ type ShareRow = {
   blob_parent_id: string | null;
   creator_username: string | null;
   creator_display_name: string | null;
+  /** Management queries only (SHARE_LIST_SELECT): the caller's role in the share's project. */
+  caller_role?: MemberRole | null;
 };
 
-const SHARE_SELECT = `
-  SELECT s.*, p.name AS project_name, p.description AS project_description, p.storage_id AS project_storage_id, st.status AS storage_status,
+const SHARE_COLUMNS = `s.*, p.name AS project_name, p.description AS project_description, p.storage_id AS project_storage_id, st.status AS storage_status,
          p.owner_id, p.blob_count AS project_blob_count, p.used_bytes AS project_used_bytes, o.status AS owner_status,
          b.name AS blob_name, b.size AS blob_size, b.kind AS blob_kind, b.parent_id AS blob_parent_id,
-         u.username AS creator_username, u.display_name AS creator_display_name
+         u.username AS creator_username, u.display_name AS creator_display_name`;
+
+/** Plus the caller's role in each share's project; bind the caller's user id first. */
+const SHARE_LIST_SELECT = `
+  SELECT ${SHARE_COLUMNS},
+         (SELECT m.role FROM project_members m WHERE m.project_id = s.project_id AND m.user_id = ?) AS caller_role
+  FROM shares s
+  JOIN projects p ON p.id = s.project_id AND p.status = 'active'
+  JOIN storages st ON st.id = p.storage_id AND st.status != 'deleting'
+  LEFT JOIN users o ON o.id = p.owner_id
+  LEFT JOIN blobs b ON b.id = s.blob_id
+  LEFT JOIN users u ON u.id = s.creator_id`;
+
+const SHARE_SELECT = `
+  SELECT ${SHARE_COLUMNS}
   FROM shares s
   JOIN projects p ON p.id = s.project_id AND p.status = 'active'
   JOIN storages st ON st.id = p.storage_id AND st.status != 'deleting'
@@ -110,18 +126,41 @@ const toShare = (c: Ctx, s: ShareRow) => ({
 
 export const shares = new Hono<AppEnv>();
 
+/**
+ * What the caller may do in a share's project, as a role rank (0 = nothing): their current role
+ * there (admins act as owners), capped by their token's scope.
+ */
+const shareRank = (c: Ctx, u: UserRow, s: ShareRow) =>
+  Math.min(u.role === "admin" || s.owner_id === u.id ? 3 : s.caller_role ? RANK[s.caller_role] : 0, scopeRank(callerScope(c), s.project_id));
+
+// An upload link's URL lets anyone add files, so it is only listed to callers who can edit the
+// project themselves. A limited token lists only the shares of projects it can still open.
 shares.get("/", async (c) => {
   const u = requireUser(c);
   const projectId = c.req.query("project_id");
+  const scope = callerScope(c);
+  const only = scope && scope.others === "none" ? Object.keys(scope.projects) : null;
   const rows = projectId
-    ? await all<ShareRow>(c.env.DB, `${SHARE_SELECT} WHERE s.project_id = ? ORDER BY s.created_at DESC LIMIT 1000`, (await loadProject(c, projectId, "viewer")).id)
+    ? await all<ShareRow>(
+        c.env.DB,
+        `${SHARE_LIST_SELECT} WHERE s.project_id = ? ORDER BY s.created_at DESC LIMIT 1000`,
+        u.id,
+        (await loadProject(c, projectId, "viewer")).id,
+      )
     : await all<ShareRow>(
         c.env.DB,
-        `${SHARE_SELECT} WHERE s.creator_id = ? OR p.owner_id = ? ORDER BY s.created_at DESC LIMIT 1000`,
+        `${SHARE_LIST_SELECT} WHERE (s.creator_id = ? OR p.owner_id = ?)${only ? " AND s.project_id IN (SELECT value FROM json_each(?))" : ""}
+         ORDER BY s.created_at DESC LIMIT 1000`,
         u.id,
         u.id,
+        u.id,
+        ...(only ? [JSON.stringify(only)] : []),
       );
-  return c.json({ shares: await toShares(c, rows) });
+  const visible = rows.filter((s) => {
+    const rank = shareRank(c, u, s);
+    return (s.mode !== "upload" || rank >= RANK.editor) && (!scope || rank > 0);
+  });
+  return c.json({ shares: await toShares(c, visible) });
 });
 
 shares.post("/", async (c) => {
@@ -174,11 +213,20 @@ shares.post("/", async (c) => {
   return c.json((await toShares(c, [row!]))[0], 201);
 });
 
+// A limited token also needs to edit the project now: its role there, capped by its scope.
 shares.delete("/:id", async (c) => {
   const u = requireUser(c);
-  const s = await one<ShareRow>(c.env.DB, `${SHARE_SELECT} WHERE s.id = ?`, c.req.param("id"));
+  const s = await one<ShareRow>(c.env.DB, `${SHARE_LIST_SELECT} WHERE s.id = ?`, u.id, c.req.param("id"));
   if (!s) throw notFound("share");
   if (s.creator_id !== u.id && s.owner_id !== u.id && u.role !== "admin") throw forbidden();
+  if (callerScope(c)) {
+    const rank = shareRank(c, u, s);
+    if (rank === 0) throw notFound("share");
+    if (rank < RANK.editor)
+      throw scopeRank(callerScope(c), s.project_id) < RANK.editor
+        ? insufficientScope("deleting a share needs write access to its project")
+        : forbidden("requires editor role");
+  }
   await run(c.env.DB, "DELETE FROM shares WHERE id = ?", s.id);
   return c.body(null, 204);
 });

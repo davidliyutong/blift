@@ -44,7 +44,8 @@ and bookkeeping.
   session tokens stored hashed, storage and IdP credentials encrypted at rest.
 - **Administration.** Dashboard with usage, request and traffic charts; user management with
   per-user quotas; storage backends and SSO configured online.
-- **CLI.** Browser-based login (device flow) or API keys for unattended installs, project and member management, parallel
+- **CLI.** Browser-based login (device flow) or API keys for unattended installs, each optionally
+  limited to chosen projects with read, write or manage access; project and member management, parallel
   uploads/downloads, share links, password-protected share downloads and inbox uploads without an
   account.
   Static binaries for Linux and macOS on amd64 and arm64.
@@ -245,6 +246,14 @@ curl -fsSL https://files.example.com/install.sh | BLIFT_API_KEY=bliftk_… sh
 `blift login --api-key bliftk_…` (or `BLIFT_API_KEY=… blift login`) does the same for an installed
 CLI. Every use creates a CLI session listed under Account → Sessions, valid for the key's sign-in
 lifetime: 7 to 365 days (90 by default) or until revoked; deleting the key can sign those out as well.
+
+Both kinds of CLI sign-in can be **limited**: when you approve a device login in the browser or
+create an API key, choose *Limited* and pick projects with **read** (browse, download), **write**
+(also upload, change, delete and share files) or **manage** (also rename or delete the project and
+manage its members) access, plus a level for every other project, including ones created later.
+Access never exceeds your own role. A limited sign-in cannot create projects, open the admin pages
+or change account settings, and its access is fixed: sign in again to change it. `blift whoami`
+shows it.
 
 Or download the archive for your platform from the
 [latest release](https://github.com/davidliyutong/blift/releases/latest) yourself:

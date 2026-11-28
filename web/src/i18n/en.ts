@@ -80,6 +80,7 @@ export const en = {
   "err.invalid_credentials": "Wrong username or password",
   "err.invalid_code": "Invalid verification code",
   "err.forbidden": "You don't have permission to do that",
+  "err.insufficient_scope": "This sign-in is limited to some projects and can't do that. Sign in with full access for it.",
   "err.account_disabled": "Your account has been disabled",
   "err.quota_exceeded": "Storage quota exceeded",
   "err.invalid_secret": "Wrong bootstrap secret",
@@ -407,6 +408,7 @@ export const en = {
   "apikeys.deleteTitle": "Delete API key {name}?",
   "apikeys.deleteDesc": "The key can no longer be used to sign in.",
   "apikeys.revokeSessions": "Also sign out the {n} CLI sessions created with it",
+  "apikeys.scopeHint": "Every sign-in made with this key gets this access. It can't be changed later.",
   "apikeys.deleted": "API key deleted",
 
   // CLI authorize
@@ -422,6 +424,29 @@ export const en = {
   "cli.enterCode": "Enter the code shown in your terminal",
   "cli.lookup": "Continue",
   "cli.invalid": "This request is invalid or has expired.",
+  "cli.scopeFixed": "The access can't be changed later; sign the CLI in again to change it.",
+
+  // Token scopes (CLI logins, API keys)
+  "scope.title": "Access",
+  "scope.full": "Full access",
+  "scope.fullDesc": "Everything you can do: all your projects, account settings, admin pages and new projects.",
+  "scope.limited": "Limited",
+  "scope.limitedDesc": "Only the projects and access chosen below; no account settings, admin pages or new projects.",
+  "scope.projects": "Projects",
+  "scope.addProject": "Add a project…",
+  "scope.accessFor": "Access to {name}",
+  "scope.remove": "Remove",
+  "scope.others": "Other projects",
+  "scope.othersHint": "Every project not listed above, including ones created later.",
+  "scope.othersShort": "others: {access}",
+  "scope.levelsHint": "Read: browse and download. Read and write: also upload, change, delete and share files. Manage: also rename or delete the project and manage its members. Never more than your own role in the project.",
+  "scope.access.none": "No access",
+  "scope.access.read": "Read",
+  "scope.access.write": "Read and write",
+  "scope.access.manage": "Manage",
+  "scope.nProjects": "{n} projects",
+  "scope.gone": "Deleted project",
+  "scope.empty": "Choose at least one project, or give other projects some access.",
 
   // public share
   "pub.sharedBy": "Shared by {name}",

@@ -60,6 +60,69 @@ func TestResolveProject(t *testing.T) {
 	}
 }
 
+func TestResolveProjectLimitedLogin(t *testing.T) {
+	i18n.SetLang("en")
+	// Alice's login is limited to bob/demo; her own demo exists but is not listed.
+	projects := []api.Project{
+		{ID: "b1", Name: "demo", Owner: api.UserRef{ID: "u2", Username: "bob"}},
+		{ID: "a2", Name: "notes", Owner: api.UserRef{ID: "u1", Username: "alice"}},
+	}
+	others := "none"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/projects":
+			json.NewEncoder(w).Encode(map[string]any{"projects": projects})
+		case "/api/auth/me":
+			json.NewEncoder(w).Encode(map[string]any{
+				"user":  map[string]string{"id": "u1", "username": "alice"},
+				"scope": map[string]any{"others": others, "projects": []any{}},
+			})
+		}
+	}))
+	defer srv.Close()
+	c := api.New(srv.URL, "tok")
+	ctx := context.Background()
+	if _, err := resolveProject(ctx, c, "demo"); err == nil || !strings.Contains(err.Error(), "bob/demo (b1)") {
+		t.Fatalf("bare name of someone else's project under a limited login: %v", err)
+	}
+	for _, arg := range []string{"bob/demo", "b1", "notes"} {
+		if _, err := resolveProject(ctx, c, arg); err != nil {
+			t.Errorf("%s: %v", arg, err)
+		}
+	}
+	// With a level for other projects, the list is complete: the usual rules apply.
+	others = "read"
+	if p, err := resolveProject(ctx, c, "demo"); err != nil || p.ID != "b1" {
+		t.Errorf("others=read: %v %v", p, err)
+	}
+}
+
+func TestScopeText(t *testing.T) {
+	i18n.SetLang("en")
+	name, owner := "docs", "alice"
+	cases := []struct {
+		scope *api.TokenScope
+		want  string
+	}{
+		{nil, "full access"},
+		{&api.TokenScope{Others: "read"}, "other projects: read"},
+		{&api.TokenScope{Others: "none", Projects: []api.ScopeGrant{
+			{ProjectID: "p1", Access: "write", ProjectName: &name, OwnerUsername: &owner},
+			{ProjectID: "p2", Access: "manage"},
+		}}, "alice/docs read-write, (deleted project) manage; other projects: none"},
+	}
+	for _, c := range cases {
+		if got := scopeText(c.scope); got != c.want {
+			t.Errorf("scopeText(%+v) = %q, want %q", c.scope, got, c.want)
+		}
+	}
+	i18n.SetLang("zh")
+	if got := scopeText(&api.TokenScope{Others: "write"}); got != "其他项目：读写" {
+		t.Errorf("zh: %q", got)
+	}
+	i18n.SetLang("en")
+}
+
 func TestParseExpires(t *testing.T) {
 	for in, want := range map[string]time.Duration{
 		"7d": 7 * 24 * time.Hour, "24h": 24 * time.Hour, "30m": 30 * time.Minute,

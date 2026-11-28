@@ -42,7 +42,7 @@ go test ./... && go vet ./...
 | Command | Description |
 | --- | --- |
 | `blift login [--server URL] [--no-browser] [--token T \| --api-key K]` | Sign in by approving a device code in the browser; or exchange an API key (created in the web UI under Account → API keys, `BLIFT_API_KEY` by default) for a session; or use a token directly |
-| `blift logout` / `whoami` / `version` | Sign out, show the current user, show the version |
+| `blift logout` / `whoami` / `version` | Sign out, show the current user and what this login may access (full access, or its projects and levels), show the version |
 | `blift project ls\|create\|info\|rm\|rename\|members\|add-member\|rm-member` | Manage projects (aliases `projects`, `p`) |
 | `blift ls [project[:path]] [-r] [--sort name\|size\|time] [--query text] [-n 100] [-a]` | Without arguments, your projects. Otherwise that folder, folders first (at most 100 entries; `-n/--limit`, `-a/--all`); `-r` lists every file below with its path; `--query` searches the whole project |
 | `blift cp [-r] <source>... <destination> [--overwrite] [-j 4] [-P 4]` | Copy between local paths and `project:path`: uploads and downloads, files and whole trees (see below) |
@@ -68,7 +68,9 @@ A place in a project is written `project:path`, as with `scp` and `rclone`: `dat
 `datasets:` is the project itself, `datasets:runs/42/model.ckpt` a file, `datasets:runs/` a folder.
 The project can be an ID, a name or `owner/name`: an exact ID match wins; among projects with the
 same name your own comes first, and if it is still ambiguous the command fails and lists the
-candidates. Folders nest up to 16 levels.
+candidates. A login limited to some projects (with no access to the others) cannot see all your
+projects, so there a bare name only means one of your own: name others' projects `owner/name` or
+by ID. Folders nest up to 16 levels.
 
 `blift cp` tells remote from local by that colon, so a local file with a colon in its name is
 written `./a:b`. It follows `cp` and `rsync`:

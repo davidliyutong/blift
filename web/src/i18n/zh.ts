@@ -82,6 +82,7 @@ export const zh: Dict = {
   "err.invalid_credentials": "用户名或密码错误",
   "err.invalid_code": "验证码错误",
   "err.forbidden": "没有执行此操作的权限",
+  "err.insufficient_scope": "这个登录只能访问部分项目，不能执行此操作。请用完整权限的登录来操作。",
   "err.account_disabled": "你的账户已被停用",
   "err.quota_exceeded": "超出存储配额",
   "err.invalid_secret": "引导密钥错误",
@@ -409,6 +410,7 @@ export const zh: Dict = {
   "apikeys.deleteTitle": "删除 API key {name}？",
   "apikeys.deleteDesc": "删除后该 key 不能再用于登录。",
   "apikeys.revokeSessions": "同时注销用它登录的 {n} 个 CLI 会话",
+  "apikeys.scopeHint": "用这个 key 登录的每个会话都获得这些权限，之后不能修改。",
   "apikeys.deleted": "API key 已删除",
 
   // CLI authorize
@@ -424,6 +426,29 @@ export const zh: Dict = {
   "cli.enterCode": "输入终端中显示的代码",
   "cli.lookup": "继续",
   "cli.invalid": "该请求无效或已过期。",
+  "cli.scopeFixed": "授权后访问范围不能再修改；要修改，请让 CLI 重新登录。",
+
+  // Token scopes (CLI logins, API keys)
+  "scope.title": "访问权限",
+  "scope.full": "完整权限",
+  "scope.fullDesc": "你能做的一切：所有项目、账户设置、管理页面和新建项目。",
+  "scope.limited": "受限",
+  "scope.limitedDesc": "只能访问下面选择的项目和权限；不能改账户设置、进管理页面或新建项目。",
+  "scope.projects": "项目",
+  "scope.addProject": "添加项目…",
+  "scope.accessFor": "{name} 的权限",
+  "scope.remove": "移除",
+  "scope.others": "其他项目",
+  "scope.othersHint": "上面未列出的所有项目，包括以后新建的。",
+  "scope.othersShort": "其他：{access}",
+  "scope.levelsHint": "只读：浏览和下载。读写：还能上传、修改、删除和分享文件。管理：还能重命名或删除项目、管理成员。不会超过你自己在项目中的角色。",
+  "scope.access.none": "无权限",
+  "scope.access.read": "只读",
+  "scope.access.write": "读写",
+  "scope.access.manage": "管理",
+  "scope.nProjects": "{n} 个项目",
+  "scope.gone": "已删除的项目",
+  "scope.empty": "至少选择一个项目，或给其他项目一些权限。",
 
   // public share
   "pub.sharedBy": "{name} 分享",

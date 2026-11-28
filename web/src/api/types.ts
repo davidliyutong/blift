@@ -132,6 +132,22 @@ export interface Share {
   created_at: number;
 }
 
+/** What a limited CLI token may do in a project (see "Token scopes" in docs/API.md). */
+export type Access = "read" | "write" | "manage";
+
+/** The scope of a token; null in its place means full access. */
+export interface TokenScope {
+  projects: { project_id: string; access: Access; project_name: string | null; owner_username: string | null }[];
+  /** Every other project, including ones created later. */
+  others: "none" | Access;
+}
+
+/** What creating a limited token takes. */
+export interface TokenScopeInput {
+  projects: { project_id: string; access: Access }[];
+  others: "none" | Access;
+}
+
 export interface Session {
   id: string;
   kind: "web" | "cli";
@@ -143,6 +159,8 @@ export interface Session {
   current: boolean;
   /** The API key this CLI session was created with. */
   api_key_name: string | null;
+  /** null = full access. */
+  scope: TokenScope | null;
 }
 
 /** What WebDAV clients sign in with (plus the username); never the account password. */
@@ -173,6 +191,8 @@ export interface ApiKey {
   created_at: number;
   /** Active CLI sessions created with this key. */
   session_count: number;
+  /** Given to every session the key creates; null = full access. */
+  scope: TokenScope | null;
 }
 
 export interface StorageSummary {
