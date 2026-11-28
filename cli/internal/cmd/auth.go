@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -38,9 +39,10 @@ func loginCmd() *cobra.Command {
 				apiKey = os.Getenv("BLIFT_API_KEY")
 			}
 			var user *api.User
+			var scope *api.TokenScope
 			switch {
 			case token != "":
-				if user, err = cl.Me(ctx); err != nil {
+				if user, scope, err = cl.WhoAmI(ctx); err != nil {
 					return err
 				}
 			case apiKey != "":
@@ -48,13 +50,13 @@ func loginCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				token, user = res.Token, &res.User
+				token, user, scope = res.Token, &res.User, res.Scope
 			default:
 				res, err := deviceLogin(ctx, cl, !noBrowser)
 				if err != nil {
 					return err
 				}
-				token, user = res.Token, &res.User
+				token, user, scope = res.Token, &res.User, res.Scope
 			}
 			cfg.Server, cfg.Token, cfg.User = server, token, user
 			if err := cfg.Save(); err != nil {
@@ -64,6 +66,9 @@ func loginCmd() *cobra.Command {
 				return printJSON(user)
 			}
 			info("login.ok", user.Username, server)
+			if scope != nil {
+				info("login.scope", scopeText(scope))
+			}
 			return nil
 		},
 	}
@@ -143,12 +148,16 @@ func whoamiCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			u, err := cl.Me(cmd.Context())
+			u, scope, err := cl.WhoAmI(cmd.Context())
 			if err != nil {
 				return err
 			}
 			if jsonOut {
-				return printJSON(u)
+				// The user, plus the login's scope (null = full access).
+				return printJSON(struct {
+					*api.User
+					Scope *api.TokenScope `json:"scope"`
+				}{u, scope})
 			}
 			quota := i18n.T("unlimited")
 			if u.QuotaBytes >= 0 {
@@ -159,10 +168,32 @@ func whoamiCmd() *cobra.Command {
 				"col.email", strOr(u.Email, "-"),
 				"col.role", u.Role,
 				"col.usage", ui.Size(u.UsedBytes)+" / "+quota,
+				"col.access", scopeText(scope),
 				"col.server", cl.Server)
 			return nil
 		},
 	}
+}
+
+// scopeText describes what a login may do: "full access", or its projects and levels, e.g.
+// "alice/docs read, bob/site read-write; other projects: none".
+func scopeText(s *api.TokenScope) string {
+	if s == nil {
+		return i18n.T("scope.full")
+	}
+	var parts []string
+	for _, g := range s.Projects {
+		name := i18n.T("scope.gone")
+		if g.ProjectName != nil {
+			name = strOr(g.OwnerUsername, "?") + "/" + *g.ProjectName
+		}
+		parts = append(parts, name+" "+i18n.T("scope."+g.Access))
+	}
+	others := i18n.T("scope.others", i18n.T("scope."+s.Others))
+	if len(parts) == 0 {
+		return others
+	}
+	return strings.Join(parts, ", ") + "; " + others
 }
 
 func versionCmd() *cobra.Command {

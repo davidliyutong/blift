@@ -13,11 +13,18 @@ var esc = url.PathEscape
 // ---- auth ----
 
 func (c *Client) Me(ctx context.Context) (*User, error) {
+	u, _, err := c.WhoAmI(ctx)
+	return u, err
+}
+
+// WhoAmI returns the signed-in user and what this login may do (nil scope = full access).
+func (c *Client) WhoAmI(ctx context.Context) (*User, *TokenScope, error) {
 	var r struct {
-		User *User `json:"user"`
+		User  *User       `json:"user"`
+		Scope *TokenScope `json:"scope"`
 	}
 	err := c.do(ctx, http.MethodGet, "/api/auth/me", nil, &r)
-	return r.User, err
+	return r.User, r.Scope, err
 }
 
 func (c *Client) Logout(ctx context.Context) error {

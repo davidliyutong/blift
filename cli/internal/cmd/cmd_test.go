@@ -60,6 +60,32 @@ func TestResolveProject(t *testing.T) {
 	}
 }
 
+func TestScopeText(t *testing.T) {
+	i18n.SetLang("en")
+	name, owner := "docs", "alice"
+	cases := []struct {
+		scope *api.TokenScope
+		want  string
+	}{
+		{nil, "full access"},
+		{&api.TokenScope{Others: "read"}, "other projects: read"},
+		{&api.TokenScope{Others: "none", Projects: []api.ScopeGrant{
+			{ProjectID: "p1", Access: "write", ProjectName: &name, OwnerUsername: &owner},
+			{ProjectID: "p2", Access: "manage"},
+		}}, "alice/docs read-write, (deleted project) manage; other projects: none"},
+	}
+	for _, c := range cases {
+		if got := scopeText(c.scope); got != c.want {
+			t.Errorf("scopeText(%+v) = %q, want %q", c.scope, got, c.want)
+		}
+	}
+	i18n.SetLang("zh")
+	if got := scopeText(&api.TokenScope{Others: "write"}); got != "其他项目：读写" {
+		t.Errorf("zh: %q", got)
+	}
+	i18n.SetLang("en")
+}
+
 func TestParseExpires(t *testing.T) {
 	for in, want := range map[string]time.Duration{
 		"7d": 7 * 24 * time.Hour, "24h": 24 * time.Hour, "30m": 30 * time.Minute,

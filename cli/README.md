@@ -42,7 +42,7 @@ go test ./... && go vet ./...
 | Command | Description |
 | --- | --- |
 | `blift login [--server URL] [--no-browser] [--token T \| --api-key K]` | Sign in by approving a device code in the browser; or exchange an API key (created in the web UI under Account → API keys, `BLIFT_API_KEY` by default) for a session; or use a token directly |
-| `blift logout` / `whoami` / `version` | Sign out, show the current user, show the version |
+| `blift logout` / `whoami` / `version` | Sign out, show the current user and what this login may access (full access, or its projects and levels), show the version |
 | `blift project ls\|create\|info\|rm\|rename\|members\|add-member\|rm-member` | Manage projects (aliases `projects`, `p`) |
 | `blift ls [project[:path]] [-r] [--sort name\|size\|time] [--query text] [-n 100] [-a]` | Without arguments, your projects. Otherwise that folder, folders first (at most 100 entries; `-n/--limit`, `-a/--all`); `-r` lists every file below with its path; `--query` searches the whole project |
 | `blift cp [-r] <source>... <destination> [--overwrite] [-j 4] [-P 4]` | Copy between local paths and `project:path`: uploads and downloads, files and whole trees (see below) |
