@@ -6,7 +6,7 @@ import { createSession, requireFullAccess } from "../auth";
 import { now, one, run } from "../db";
 import type { AppEnv, UserRow } from "../env";
 import { sha256Hex } from "../lib/crypto";
-import { ApiError, notFound } from "../lib/errors";
+import { ApiError, badRequest, notFound } from "../lib/errors";
 import { body, optStr, publicOrigin, str } from "../lib/http";
 import { newUserCode, randomString } from "../lib/ids";
 import { installScript, RELEASE_DOWNLOADS, RELEASES } from "../lib/install";
@@ -179,7 +179,19 @@ r.get("/login/:code", async (c) => {
 r.post("/login/:code/approve", async (c) => {
   const u = requireFullAccess(c);
   const row = await findPending(c);
-  const scope = scopeInput(((await c.req.json().catch(() => null)) as { scope?: unknown } | null)?.scope);
+  // No body (older clients) approves with full access; anything else must be a JSON object, so a
+  // limited approval that cannot be read never turns into a full one.
+  const raw = (await c.req.text()).trim();
+  let b: { scope?: unknown } = {};
+  if (raw) {
+    try {
+      b = JSON.parse(raw);
+    } catch {
+      throw badRequest("invalid JSON body");
+    }
+    if (!b || typeof b !== "object" || Array.isArray(b)) throw badRequest("the body must be a JSON object");
+  }
+  const scope = scopeInput(b.scope);
   await checkScopeProjects(c.env.DB, u, scope);
   const approved = await run(
     c.env.DB,

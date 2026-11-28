@@ -35,6 +35,8 @@ All notable changes are documented here. The format follows
   what their files take.
 - Creating a project while an admin removes its unused storage backend can no longer leave the
   project on a backend that no longer exists; the request fails instead.
+- Share listings no longer show upload (inbox) links to project viewers: their URL lets anyone
+  add files, so only editors and owners see them.
 
 ## [0.3.0] - 2026-11-14
 

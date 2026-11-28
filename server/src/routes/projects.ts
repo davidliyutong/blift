@@ -36,9 +36,22 @@ r.get("/", async (c) => {
     `${PROJECT_SELECT} WHERE m.role IS NOT NULL AND ${LIVE_PROJECT} ORDER BY p.updated_at DESC`,
     u.id,
   );
-  // A limited token sees the projects of its scope, with the role it acts with.
+  // A limited token sees the projects of its scope, with the role it acts with. An admin's also
+  // sees the projects granted to it by id, which an admin can open without being a member.
   const scope = callerScope(c);
-  const visible = scope ? rows.filter((p) => scopeRank(scope, p.id) > 0).map((p) => ({ ...p, role: cappedRole(p.role, scopeRank(scope, p.id)) })) : rows;
+  if (!scope) return c.json({ projects: rows.map((p) => toProject(c, p)) });
+  const granted = u.role === "admin" ? Object.keys(scope.projects).filter((id) => !rows.some((p) => p.id === id)) : [];
+  if (granted.length) {
+    const extra = await all<ProjectRow>(
+      c.env.DB,
+      `${PROJECT_SELECT} WHERE p.id IN (SELECT value FROM json_each(?)) AND ${LIVE_PROJECT}`,
+      u.id,
+      JSON.stringify(granted),
+    );
+    rows.push(...extra.map((p) => ({ ...p, role: p.role ?? "owner" })));
+    rows.sort((a, b) => b.updated_at - a.updated_at);
+  }
+  const visible = rows.filter((p) => scopeRank(scope, p.id) > 0).map((p) => ({ ...p, role: cappedRole(p.role, scopeRank(scope, p.id)) }));
   return c.json({ projects: visible.map((p) => toProject(c, p)) });
 });
 

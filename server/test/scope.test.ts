@@ -22,7 +22,7 @@ async function setup() {
     await exec("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES (?, ?, 'owner', 1)", id, owner);
   }
   await exec("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES ('B', 'alice', 'editor', 1)");
-  for (const user of ["alice", "root"])
+  for (const user of ["alice", "bob", "root"])
     await exec(
       "INSERT INTO sessions (id, user_id, kind, created_at, expires_at, last_used_at) VALUES (?, ?, 'web', 1, ?, ?)",
       await sha256Hex(`${user}-full`),
@@ -33,14 +33,12 @@ async function setup() {
   const app = createApp();
   const env = { DB: db, APP_SECRET: SECRET, PUBLIC_URL: "https://files.example.com" };
   const ctx = { waitUntil: () => {}, passThroughOnException: () => {}, props: {} };
-  const call = async (token: string | null, method: string, path: string, body?: unknown) => {
+  /** A JSON request; `raw` sends its text as the body instead. */
+  const call = async (token: string | null, method: string, path: string, body?: unknown, raw?: string) => {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (token) headers.authorization = `Bearer ${token}`;
-    const res = await app.fetch(
-      new Request(`https://files.example.com${path}`, { method, headers, body: body === undefined || method === "GET" ? undefined : JSON.stringify(body) }),
-      env,
-      ctx as never,
-    );
+    const payload = raw ?? (body === undefined || method === "GET" ? undefined : JSON.stringify(body));
+    const res = await app.fetch(new Request(`https://files.example.com${path}`, { method, headers, body: payload }), env, ctx as never);
     const text = await res.text();
     const json = text ? JSON.parse(text) : null;
     return { status: res.status, body: json, code: json?.error?.code as string | undefined };
@@ -161,9 +159,52 @@ describe("token scopes", () => {
     const { call, deviceLogin } = await setup();
     const { token } = await deviceLogin("root", { projects: [{ project_id: "D", access: "write" }] });
     expect((await call(token, "GET", "/api/admin/stats")).code).toBe("insufficient_scope");
+    // Listed although root is no member of D, so clients that look projects up can find it.
+    expect(names(await call(token, "GET", "/api/projects"))).toEqual(["D:editor"]);
     expect((await call(token, "GET", "/api/projects/D")).body.role).toBe("editor"); // admins act as owners, capped
     expect((await call(token, "GET", "/api/projects/A")).status).toBe(404);
     expect((await call("root-full", "GET", "/api/admin/stats")).status).toBe(200);
+  });
+
+  it("list upload links only to callers who can edit the project", async () => {
+    const { exec, call, deviceLogin } = await setup();
+    await exec("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES ('A', 'bob', 'viewer', 1)");
+    const inbox = await call("alice-full", "POST", "/api/shares", { project_id: "A", mode: "upload" });
+    const link = await call("alice-full", "POST", "/api/shares", { project_id: "A" });
+    const ids = async (token: string, query = "") =>
+      (await call(token, "GET", `/api/shares${query}`)).body.shares.map((s: { id: string }) => s.id).sort();
+    const { token: reader } = await deviceLogin("alice", { projects: [{ project_id: "A", access: "read" }] });
+    // Its URL takes anonymous uploads: a read-only token or a viewer must not get it.
+    expect(await ids(reader)).toEqual([link.body.id]);
+    expect(await ids(reader, "?project_id=A")).toEqual([link.body.id]);
+    expect(await ids("bob-full", "?project_id=A")).toEqual([link.body.id]);
+    expect(await ids("alice-full", "?project_id=A")).toEqual([inbox.body.id, link.body.id].sort());
+  });
+
+  it("follow the user's current membership for shares", async () => {
+    const { exec, call, deviceLogin } = await setup();
+    const { token } = await deviceLogin("alice", { projects: [{ project_id: "B", access: "write" }] });
+    const share = await call(token, "POST", "/api/shares", { project_id: "B" });
+    expect(share.status).toBe(201);
+    await exec("DELETE FROM project_members WHERE project_id = 'B' AND user_id = 'alice'");
+    expect((await call(token, "GET", "/api/shares")).body.shares).toEqual([]);
+    expect((await call(token, "DELETE", `/api/shares/${share.body.id}`)).status).toBe(404);
+    // Demoted to viewer: still listed, no longer deleted.
+    await exec("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES ('B', 'alice', 'viewer', 1)");
+    expect((await call(token, "GET", "/api/shares")).body.shares.length).toBe(1);
+    expect((await call(token, "DELETE", `/api/shares/${share.body.id}`)).code).toBe("forbidden");
+  });
+
+  it("refuse an approval whose body cannot be read, instead of granting full access", async () => {
+    const { call } = await setup();
+    const start = await call(null, "POST", "/api/cli/login", {});
+    const approve = (raw: string) => call("alice-full", "POST", `/api/cli/login/${start.body.user_code}/approve`, undefined, raw);
+    for (const raw of ['{"scope": {"projects": [', "null", "[]", '"x"']) expect((await approve(raw)).code, raw).toBe("bad_request");
+    const poll = await call(null, "POST", "/api/cli/login/poll", { device_code: start.body.device_code });
+    expect(poll.code).toBe("authorization_pending");
+    // No body at all, as older clients send it: full access.
+    expect((await approve("")).status).toBe(204);
+    expect((await call(null, "POST", "/api/cli/login/poll", { device_code: start.body.device_code })).body.scope).toBeNull();
   });
 
   it("grant nothing when the stored scope cannot be read", async () => {

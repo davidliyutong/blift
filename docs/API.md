@@ -209,6 +209,11 @@ type TokenScope = {
 - Projects the token cannot reach answer 404, like other users' projects, and are left out of
   `GET /api/projects` and `GET /api/shares`. Something the user's role allows but the scope does
   not answers 403 `insufficient_scope`.
+- What counts is the user's role in the project now: a limited token lists the shares of projects
+  it can still open, and deletes a share only while the user may edit the project and the scope
+  grants `write` (a full-access token keeps the rule of "Shares": creator, owner or admin).
+- An admin can grant a project it is not a member of (admins act as owners everywhere); such a
+  project is listed in `GET /api/projects` for that token like a member's.
 - A limited token works inside existing projects only. Creating projects, the admin API, account
   settings (`/api/auth/*` other than `me` and `logout`: password, two-factor, sessions, API keys,
   WebDAV passwords) and approving CLI logins answer 403 `insufficient_scope`. Deleting a share
@@ -269,7 +274,9 @@ or used up), `account_disabled`.
 Web-side (authenticated, full access only):
 - `GET /api/cli/login/:user_code` → `{ user_code, client_name, status, created_at, expires_at }`
 - `POST /api/cli/login/:user_code/approve` body `{ "scope"?: TokenScope input | null }` → 204. Without
-  a scope the CLI gets full access; with one, only what it grants (see "Token scopes").
+  a scope the CLI gets full access; with one, only what it grants (see "Token scopes"). An empty
+  body (older clients) approves with full access; a body that is not a JSON object is a 400
+  `bad_request` and approves nothing.
 - `POST /api/cli/login/:user_code/deny` → 204
 
 ## Storages (read-only list for users)
@@ -389,7 +396,7 @@ Presigned URLs are valid for 6 hours.
 
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
-| GET | `/api/shares?project_id=` | – | `{shares: Share[]}` (shares created by me, or in projects I own) |
+| GET | `/api/shares?project_id=` | – | `{shares: Share[]}` (shares created by me, or in projects I own; upload links only where I can edit) |
 | POST | `/api/shares` | `{project_id, mode?, blob_id?, password?, expires_in?, max_downloads?, max_uploads?, max_upload_bytes?}` | `Share` (201, editor) |
 | DELETE | `/api/shares/:id` | – | 204 (creator, project owner or admin) |
 
@@ -398,6 +405,10 @@ never). `blob_id` is a file or a directory (with everything below it); omitted =
 project. An upload link takes files into a directory or the project's root (`blob_id` of a file
 is refused). `max_downloads` applies to download links, `max_uploads` (files) and
 `max_upload_bytes` (total size) to upload links; omit/null = no limit.
+
+An upload link's URL lets anyone add files, so listings include upload links only in projects
+where the caller is an editor or owner (admins count as owners), as limited by their token's
+scope (see "Token scopes"); viewers and read-only tokens see download links only.
 
 ## Public share access (no login)
 

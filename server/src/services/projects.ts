@@ -8,7 +8,7 @@ import { callerScope, insufficientScope, levelName, scopeRank } from "./scope";
 import { userRef } from "./users";
 
 export type MemberRole = "owner" | "editor" | "viewer";
-const RANK: Record<MemberRole, number> = { viewer: 1, editor: 2, owner: 3 };
+export const RANK: Record<MemberRole, number> = { viewer: 1, editor: 2, owner: 3 };
 const ROLE_OF_RANK: MemberRole[] = ["viewer", "viewer", "editor", "owner"];
 
 /** The role a token acts with: the user's role, capped by what its scope allows (`rank` ≥ 1). */
