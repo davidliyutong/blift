@@ -60,6 +60,43 @@ func TestResolveProject(t *testing.T) {
 	}
 }
 
+func TestResolveProjectLimitedLogin(t *testing.T) {
+	i18n.SetLang("en")
+	// Alice's login is limited to bob/demo; her own demo exists but is not listed.
+	projects := []api.Project{
+		{ID: "b1", Name: "demo", Owner: api.UserRef{ID: "u2", Username: "bob"}},
+		{ID: "a2", Name: "notes", Owner: api.UserRef{ID: "u1", Username: "alice"}},
+	}
+	others := "none"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/projects":
+			json.NewEncoder(w).Encode(map[string]any{"projects": projects})
+		case "/api/auth/me":
+			json.NewEncoder(w).Encode(map[string]any{
+				"user":  map[string]string{"id": "u1", "username": "alice"},
+				"scope": map[string]any{"others": others, "projects": []any{}},
+			})
+		}
+	}))
+	defer srv.Close()
+	c := api.New(srv.URL, "tok")
+	ctx := context.Background()
+	if _, err := resolveProject(ctx, c, "demo"); err == nil || !strings.Contains(err.Error(), "bob/demo (b1)") {
+		t.Fatalf("bare name of someone else's project under a limited login: %v", err)
+	}
+	for _, arg := range []string{"bob/demo", "b1", "notes"} {
+		if _, err := resolveProject(ctx, c, arg); err != nil {
+			t.Errorf("%s: %v", arg, err)
+		}
+	}
+	// With a level for other projects, the list is complete: the usual rules apply.
+	others = "read"
+	if p, err := resolveProject(ctx, c, "demo"); err != nil || p.ID != "b1" {
+		t.Errorf("others=read: %v %v", p, err)
+	}
+}
+
 func TestScopeText(t *testing.T) {
 	i18n.SetLang("en")
 	name, owner := "docs", "alice"

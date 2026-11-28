@@ -68,7 +68,9 @@ A place in a project is written `project:path`, as with `scp` and `rclone`: `dat
 `datasets:` is the project itself, `datasets:runs/42/model.ckpt` a file, `datasets:runs/` a folder.
 The project can be an ID, a name or `owner/name`: an exact ID match wins; among projects with the
 same name your own comes first, and if it is still ambiguous the command fails and lists the
-candidates. Folders nest up to 16 levels.
+candidates. A login limited to some projects (with no access to the others) cannot see all your
+projects, so there a bare name only means one of your own: name others' projects `owner/name` or
+by ID. Folders nest up to 16 levels.
 
 `blift cp` tells remote from local by that colon, so a local file with a colon in its name is
 written `./a:b`. It follows `cp` and `rsync`:

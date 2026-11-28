@@ -12,6 +12,10 @@ import (
 // resolveProject maps a project argument to a project. Accepted forms: id, name,
 // or owner/name. An exact id match wins; otherwise names are matched, preferring
 // projects owned by the current user.
+//
+// A login limited to some projects (scope with others "none") lists only those, so a bare
+// name there only means one of the user's own projects: otherwise "demo" could silently
+// become bob/demo when the user's own demo is outside the login's scope.
 func resolveProject(ctx context.Context, c *api.Client, arg string) (*api.Project, error) {
 	projects, err := c.Projects(ctx)
 	if err != nil {
@@ -26,15 +30,20 @@ func resolveProject(ctx context.Context, c *api.Client, arg string) (*api.Projec
 			matches = append(matches, p)
 		}
 	}
-	if len(matches) == 1 {
-		return &matches[0], nil
-	}
 	if len(matches) == 0 {
 		return nil, errors.New(i18n.T("project.not_found", arg))
 	}
-	me, err := c.Me(ctx)
+	bare := !strings.Contains(arg, "/")
+	if len(matches) == 1 && !bare {
+		return &matches[0], nil
+	}
+	me, scope, err := c.WhoAmI(ctx)
 	if err != nil {
 		return nil, err
+	}
+	limited := scope != nil && scope.Others == "none"
+	if len(matches) == 1 && !limited {
+		return &matches[0], nil
 	}
 	var mine []api.Project
 	for _, p := range matches {
@@ -48,6 +57,9 @@ func resolveProject(ctx context.Context, c *api.Client, arg string) (*api.Projec
 	var cands []string
 	for _, p := range matches {
 		cands = append(cands, "  "+p.Owner.Username+"/"+p.Name+" ("+p.ID+")")
+	}
+	if limited {
+		return nil, errors.New(i18n.T("project.limited_name", arg, strings.Join(cands, "\n")))
 	}
 	return nil, errors.New(i18n.T("project.ambiguous", arg, strings.Join(cands, "\n")))
 }
