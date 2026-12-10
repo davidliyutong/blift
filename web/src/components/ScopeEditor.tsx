@@ -105,6 +105,9 @@ export function ScopeEditor({ value, onChange }: { value: ScopeDraft; onChange: 
                 placeholder={t("scope.addProject")}
                 aria-label={t("scope.addProject")}
                 showOptionsLabel={t("scope.showProjects")}
+                // Enter picks the highlighted project (the combobox handles that); with none
+                // highlighted it would submit the surrounding form (the API key dialog).
+                onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && e.preventDefault()}
               />
               <Combobox.Content>
                 <Combobox.Empty>{t("scope.noMatch")}</Combobox.Empty>
