@@ -28,13 +28,17 @@ const projectLabel = (p: Pick<Project, "name" | "owner">) => `${p.owner.username
 /** A project as the picker and the chosen rows show it: owner/name, and in the picker the user's role. */
 function ProjectName({ project, role }: { project: Project; role?: boolean }) {
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-2">
+    <span className="flex min-w-0 grow basis-32 items-center gap-2">
       <FolderSimpleIcon size={16} weight="duotone" className="shrink-0 text-kumo-subtle" />
       <span className="min-w-0 truncate" title={projectLabel(project)}>
         <span className="text-kumo-subtle">{project.owner.username}/</span>
         {project.name}
       </span>
-      {role && <RoleBadge role={project.role} />}
+      {role && (
+        <span className="shrink-0">
+          <RoleBadge role={project.role} />
+        </span>
+      )}
     </span>
   );
 }
@@ -67,23 +71,26 @@ export function ScopeEditor({ value, onChange }: { value: ScopeDraft; onChange: 
             const p = byId.get(g.project_id);
             const levels = p ? UP_TO[p.role] : ACCESS;
             return (
-              <div key={g.project_id} className="flex items-center gap-2 text-sm">
-                {p ? <ProjectName project={p} /> : <span className="min-w-0 flex-1 truncate">{g.project_id}</span>}
-                <Select
-                  aria-label={t("scope.accessFor", { name: p ? projectLabel(p) : g.project_id })}
-                  className="w-36 shrink-0"
-                  value={g.access}
-                  onValueChange={(v) => set({ projects: value.projects.map((x, j) => (j === i ? { ...x, access: v as Access } : x)) })}
-                  items={accessItems(levels)}
-                />
-                <Button
-                  variant="ghost"
-                  shape="square"
-                  size="sm"
-                  icon={XIcon}
-                  aria-label={t("scope.remove")}
-                  onClick={() => set({ projects: value.projects.filter((_, j) => j !== i) })}
-                />
+              // On a narrow screen the access menu wraps below the name instead of squeezing it.
+              <div key={g.project_id} className="flex flex-wrap items-center gap-2 text-sm">
+                {p ? <ProjectName project={p} /> : <span className="min-w-0 grow basis-32 truncate">{g.project_id}</span>}
+                <div className="ml-auto flex items-center gap-2">
+                  <Select
+                    aria-label={t("scope.accessFor", { name: p ? projectLabel(p) : g.project_id })}
+                    className="w-36"
+                    value={g.access}
+                    onValueChange={(v) => set({ projects: value.projects.map((x, j) => (j === i ? { ...x, access: v as Access } : x)) })}
+                    items={accessItems(levels)}
+                  />
+                  <Button
+                    variant="ghost"
+                    shape="square"
+                    size="sm"
+                    icon={XIcon}
+                    aria-label={t("scope.remove")}
+                    onClick={() => set({ projects: value.projects.filter((_, j) => j !== i) })}
+                  />
+                </div>
               </div>
             );
           })}
@@ -113,7 +120,7 @@ export function ScopeEditor({ value, onChange }: { value: ScopeDraft; onChange: 
                 <Combobox.Empty>{t("scope.noMatch")}</Combobox.Empty>
                 <Combobox.List>
                   {(p: Project) => (
-                    <Combobox.Item key={p.id} value={p}>
+                    <Combobox.Item key={p.id} value={p} className="grid-cols-[minmax(0,1fr)_16px]">
                       <ProjectName project={p} role />
                     </Combobox.Item>
                   )}
