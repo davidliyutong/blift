@@ -9,11 +9,12 @@ All notable changes are documented here. The format follows
 ### Added
 
 - Limited CLI sign-ins. When approving a device login in the browser or creating an API key,
-  choose which projects the CLI may use, each with **read**, **write** or **manage** access, plus
-  a level for every other project (including future ones). Access never exceeds the user's own
-  role. A limited sign-in cannot create projects, use the admin API or change account settings
-  (the new `insufficient_scope` error, 403), and its access cannot be changed afterwards. The
-  sessions and API keys lists show it, and so do `blift login` and `blift whoami`.
+  choose which projects the CLI may use (picked from a searchable list), each with **read**,
+  **write** or **manage** access, plus a level for every other project (including future ones).
+  Access never exceeds the user's own role. A limited sign-in cannot create projects, use the
+  admin API or change account settings (the new `insufficient_scope` error, 403), and its access
+  cannot be changed afterwards. The sessions and API keys lists show it, and so do `blift login`
+  and `blift whoami`.
 
 - Storage backend maintenance for admins. **Disable** a backend to make its projects temporarily
   unavailable (they stay listed with `storage_status: "disabled"`; files, share links and WebDAV
