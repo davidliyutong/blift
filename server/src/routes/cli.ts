@@ -85,7 +85,7 @@ r.get("/download/:tag/:file", async (c) => {
 });
 
 r.post("/login", async (c) => {
-  const b = await c.req.json().catch(() => ({}) as Record<string, unknown>);
+  const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const clientName = optStr(b.client_name, "client_name", 100) ?? "blift-cli";
   const deviceCode = randomString(40);
   const userCode = newUserCode();

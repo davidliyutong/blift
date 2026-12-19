@@ -408,7 +408,7 @@ r.post("/storages/test", async (c) => {
 
 r.post("/storages/:id/cors", async (c) => {
   const { s3 } = await storageFor(c.env, c.req.param("id"), { any: true });
-  const b = await c.req.json().catch(() => ({}) as { origins?: unknown });
+  const b = (await c.req.json().catch(() => ({}))) as { origins?: unknown };
   const origins = Array.isArray(b.origins) && b.origins.length ? b.origins.map(String) : [publicOrigin(c)];
   try {
     await s3.putCors(origins);
