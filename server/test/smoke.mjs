@@ -782,6 +782,17 @@ assert.equal((await dav("PUT", `${Z}/x`, { auth: roAuth, body: Buffer.from("x") 
 assert.equal((await dav("LOCK", `${Z}/x`, { auth: roAuth, body: lockBody })).status, 403);
 assert.equal((await dav("DELETE", `${Z}/ABCD2345.prop`, { auth: roAuth })).status, 403);
 assert.equal((await dav("GET", `${Z}/ABCD2345.prop`, { auth: basic("admin", "correct horse battery!") })).status, 401);
+// Two passwords with the same secret: the sign-in may do what either allows (here a second project, and writing to it).
+const wp2 = await api("POST", "/api/projects", { name: "dav2" }, { expect: 201 });
+assert.equal((await api("PATCH", `/api/projects/${wp2.id}`, { webdav_enabled: true })).webdav_enabled, true);
+assert.equal((await dav("PROPFIND", "/admin/dav2/", { auth: roAuth, headers: { depth: "0" } })).status, 404);
+const same = await api("POST", "/api/auth/dav-passwords", { name: "writer", password: "correct horse battery", project_id: wp2.id }, { expect: 201 });
+assert.deepEqual(hrefs(await (await dav("PROPFIND", "/admin/", { auth: roAuth, headers: { depth: "1" } })).text()), ["/dav/admin/", "/dav/admin/dav/", "/dav/admin/dav2/"]);
+assert.equal((await dav("PUT", "/admin/dav2/x", { auth: roAuth, body: Buffer.from("x") })).status, 201);
+assert.equal((await dav("PUT", `${Z}/x`, { auth: roAuth, body: Buffer.from("x") })).status, 403); // still read-only there
+assert.equal((await dav("DELETE", "/admin/dav2/x", { auth: roAuth })).status, 204);
+await api("DELETE", `/api/auth/dav-passwords/${same.id}`, undefined, { expect: 204 });
+assert.equal((await dav("PROPFIND", "/admin/dav2/", { auth: roAuth, headers: { depth: "0" } })).status, 404);
 assert.deepEqual((await api("GET", "/api/auth/dav-passwords")).dav_passwords.map((d) => [d.name, d.project_name]), [["reader", "dav"], ["zotero", null]]);
 await api("DELETE", `/api/auth/dav-passwords/${ro.id}`, undefined, { expect: 204 });
 assert.equal((await dav("GET", `${Z}/ABCD2345.prop`, { auth: roAuth })).status, 401);

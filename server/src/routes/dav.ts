@@ -17,11 +17,11 @@
 //   UNLOCK are answered but nothing is locked (see `lock`): the last writer wins, as with every
 //   other way of uploading here.
 import { Hono } from "hono";
-import { all, now, one, stmt, type DB } from "../db";
+import { all, now, one, placeholders, stmt, type DB } from "../db";
 import type { AppEnv, Ctx, UserRow } from "../env";
 import { ApiError, storageDisabled } from "../lib/errors";
 import { newId } from "../lib/ids";
-import { davCredential, type DavPassword } from "../services/dav";
+import { davCredential, davScope } from "../services/dav";
 import { davHref, deleteBlobs, listBlobs, LIVE_PROJECT, PROJECT_SELECT, type BlobRow, type ProjectRow } from "../services/projects";
 import { getSettings } from "../services/settings";
 import { addStats } from "../services/stats";
@@ -49,7 +49,7 @@ const etagOf = (b: Pick<BlobRow, "id">) => `"${b.id}"`;
 const httpDate = (ms: number) => new Date(ms).toUTCString();
 
 /** What a URL names: nothing yet (root, an owner), or a project and the path in it. */
-type Place = { user: UserRow; cred: DavPassword; segs: string[] };
+type Place = { user: UserRow; scope: ReturnType<typeof davScope>; segs: string[] };
 type InProject = { project: ProjectRow; base: string[]; path: string[] };
 
 /** "/api/dav/alice/demo/a%20b/" → ["alice", "demo", "a b"]; null for names that cannot exist. */
@@ -65,14 +65,14 @@ function segments(pathname: string): string[] | null {
 
 /** The projects this sign-in reaches over WebDAV: enabled, the user is a member, and the password covers them. */
 function reachable(db: DB, at: Place, owner?: string) {
+  const only = at.scope.projects; // at most 20: the passwords of one sign-in
   return all<ProjectRow>(
     db,
     `${PROJECT_SELECT} WHERE ${LIVE_PROJECT} AND p.webdav_enabled = 1 AND (m.role IS NOT NULL OR ? = 'admin')
-       AND (? IS NULL OR p.id = ?) AND (? IS NULL OR o.username = ? COLLATE NOCASE) ORDER BY o.username, p.name LIMIT 1000`,
+       ${only ? `AND p.id IN (${placeholders(only.length)})` : ""} AND (? IS NULL OR o.username = ? COLLATE NOCASE) ORDER BY o.username, p.name LIMIT 1000`,
     at.user.id,
     at.user.role,
-    at.cred.project_id,
-    at.cred.project_id,
+    ...(only ?? []),
     owner ?? null,
     owner ?? null,
   );
@@ -87,7 +87,7 @@ async function inProject(db: DB, at: Place): Promise<InProject | null> {
   return { project, base: [project.owner_username ?? owner, project.name], path };
 }
 
-const canWrite = (at: Place, p: ProjectRow) => p.role !== "viewer" && !at.cred.readonly;
+const canWrite = (at: Place, p: ProjectRow) => p.role !== "viewer" && at.scope.writes(p.id);
 
 /** The blob at a path of the project: undefined when missing, null for the project's root. */
 async function resolve(db: DB, p: ProjectRow, path: string[]): Promise<BlobRow | null | undefined> {
@@ -506,7 +506,7 @@ dav.all("*", async (c) => {
   c.set("user", cred.user);
   const segs = segments(new URL(c.req.url).pathname);
   if (!segs) return fail(400, "invalid path");
-  const at: Place = { user: cred.user, cred: cred.password, segs };
+  const at: Place = { user: cred.user, scope: davScope(cred.passwords), segs };
   const res = await handle(c, at, method);
   await discard(c.req.raw);
   return res;

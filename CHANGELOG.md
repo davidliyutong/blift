@@ -38,6 +38,9 @@ All notable changes are documented here. The format follows
   project on a backend that no longer exists; the request fails instead.
 - Share listings no longer show upload (inbox) links to project viewers: their URL lets anyone
   add files, so only editors and owners see them.
+- WebDAV passwords that share one secret (the same password chosen for two projects, say) now
+  all count: a sign-in may do what any of them allows. Before, only the first one did, so the
+  projects of the others answered 404 (OmniFocus reported "no document").
 
 ## [0.3.0] - 2026-11-14
 
