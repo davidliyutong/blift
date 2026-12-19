@@ -522,7 +522,8 @@ type DavPassword = {
 returns it in `password`, this once; only its SHA-256 is stored. With `password` (10–128
 characters) the user's own is stored hashed and not returned. At most 20 per user. What a
 password may do is what the user may do in the project (viewers read), less when it is
-`readonly` or limited to a project. Deleting one ends its access at once. Requests without valid
+`readonly` or limited to a project. Passwords of a user that share one secret add up: a sign-in
+with it may do what any of them allows. Deleting one ends its access at once. Requests without valid
 credentials get `401` with `WWW-Authenticate: Basic`; `OPTIONS` needs none.
 
 **Protocol**: RFC 4918 (`DAV: 1, 2`). Locks are granted but **not enforced** (see `LOCK` below).
